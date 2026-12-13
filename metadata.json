@@ -1,0 +1,6 @@
+{
+  "name": "Atlas Trails",
+  "description": "Financial accounting, receivables and payables ledgers, payroll management, and payment mode analytics for Atlas Trails.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
