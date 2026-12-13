@@ -497,7 +497,8 @@ export function mapAndValidateExcelRows(
         a.email.toLowerCase() === personLower,
     );
     if (!matchedAccount) {
-      errors.push(`Person must be Nitin, Rahul, Ritika, or Amit (got "${rawPerson || 'empty'}")`);
+      const allowedNames = accounts.map((a) => a.name).join(', ');
+      errors.push(`Person must match an account (${allowedNames}; got "${rawPerson || 'empty'}")`);
     }
 
     const normalizedType = normalizeLedgerEntryType(rawType);

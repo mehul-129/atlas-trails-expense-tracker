@@ -106,7 +106,7 @@ export function ExecutiveSummaryView({
 
         <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-2">
           <span className="text-xs font-semibold text-slate-500 block">
-            Pending Receivables vs. Payables (4 Accounts)
+            Pending Receivables vs. Payables ({accountSummaries.length} Accounts)
           </span>
           <div className="grid grid-cols-2 gap-3 pt-0.5">
             <div>
@@ -347,9 +347,9 @@ export function ExecutiveSummaryView({
         </div>
       </section>
 
-      {/* Quick Receivables & Payables Overview across the 4 Fixed Accounts */}
+      {/* Quick Receivables & Payables Overview across Company Accounts */}
       <section
-        aria-label="Four accounts receivables and payables snapshot"
+        aria-label="Company accounts receivables and payables snapshot"
         className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-4"
       >
         <div className="flex items-center justify-between gap-3">
@@ -391,7 +391,7 @@ export function ExecutiveSummaryView({
                     {s.account.name}
                   </span>
                   <span className="text-[11px] text-slate-500">
-                    {s.transactionCount} entries
+                    {s.transactionCount} {s.transactionCount === 1 ? 'entry' : 'entries'}
                   </span>
                 </div>
                 <div className="text-xs text-slate-600 flex items-center justify-between">

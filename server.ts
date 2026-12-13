@@ -103,16 +103,31 @@ function readStore(): AtlasAccountingStore {
     const raw = fs.readFileSync(STORE_FILE, 'utf8');
     const parsed = JSON.parse(raw) as Partial<AtlasAccountingStore>;
 
-    // Ensure strictly the 4 fixed accounts are always enforced
-    const validIds = new Set(FIXED_ACCOUNT_HOLDERS.map((a) => a.id));
-    const parsedAccountsValid =
-      Array.isArray(parsed.accounts) &&
-      parsed.accounts.length === FIXED_ACCOUNT_HOLDERS.length &&
-      parsed.accounts.every((a) => validIds.has(a.id));
+    const fixedById = new Map(FIXED_ACCOUNT_HOLDERS.map((a) => [a.id, a]));
+    const customAccounts: AccountHolder[] = [];
+    if (Array.isArray(parsed.accounts)) {
+      for (const acc of parsed.accounts) {
+        if (
+          acc &&
+          typeof acc.id === 'string' &&
+          typeof acc.name === 'string' &&
+          !fixedById.has(acc.id)
+        ) {
+          customAccounts.push({
+            id: acc.id,
+            name: acc.name,
+            username: acc.username || acc.id,
+            email: acc.email || `${acc.id}@atlastrails.in`,
+            role: acc.role === 'admin' ? 'admin' : 'member',
+            designation: acc.designation || 'Account Holder',
+          });
+        }
+      }
+    }
 
     return {
       initialized: Boolean(parsed.initialized),
-      accounts: parsedAccountsValid ? FIXED_ACCOUNT_HOLDERS : FIXED_ACCOUNT_HOLDERS,
+      accounts: [...FIXED_ACCOUNT_HOLDERS, ...customAccounts],
       credentials:
         parsed.credentials && typeof parsed.credentials === 'object' ? parsed.credentials : {},
       openingBalance:
@@ -252,10 +267,11 @@ function validateTransactionPayload(
     typeof body.accountId === 'string' ? body.accountId.trim().toLowerCase() : actor.id;
   const account = store.accounts.find((a) => a.id === requestedAccountId);
   if (!account) {
+    const validNames = store.accounts.map((a) => a.name).join(', ');
     return {
       ok: false,
       status: 400,
-      error: 'Account holder must be Nitin, Rahul, Ritika, or Amit.',
+      error: `Account holder must be one of: ${validNames}.`,
     };
   }
 
@@ -491,6 +507,100 @@ async function startServer(): Promise<void> {
     });
   });
 
+  app.post('/api/accounts', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const actor = req.accountUser!;
+    if (actor.role !== 'admin') {
+      res.status(403).json({ error: 'Only Admins (Nitin or Ritika) can add company accounts.' });
+      return;
+    }
+
+    const name = typeof req.body?.name === 'string' ? req.body.name.trim().slice(0, 60) : '';
+    const designation =
+      typeof req.body?.designation === 'string' ? req.body.designation.trim().slice(0, 80) : '';
+    const rawEmail = typeof req.body?.email === 'string' ? req.body.email.trim().slice(0, 100) : '';
+    const role = req.body?.role === 'admin' ? 'admin' : 'member';
+    const initialSalaryRaw =
+      req.body?.initialSalary === undefined || req.body?.initialSalary === ''
+        ? 0
+        : Number(req.body.initialSalary);
+
+    if (name.length < 2) {
+      res.status(400).json({ error: 'Account holder name must be at least 2 characters.' });
+      return;
+    }
+    if (designation.length < 2) {
+      res.status(400).json({ error: 'Designation / Role title is required.' });
+      return;
+    }
+    if (!Number.isFinite(initialSalaryRaw) || initialSalaryRaw < 0 || initialSalaryRaw > 10000000) {
+      res.status(400).json({ error: 'Initial monthly salary must be ₹0 or greater.' });
+      return;
+    }
+
+    const store = readStore();
+    const baseSlug = name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '') || `member-${crypto.randomUUID().slice(0, 4)}`;
+
+    const duplicateName = store.accounts.find(
+      (a) => a.name.toLowerCase() === name.toLowerCase() || a.username.toLowerCase() === baseSlug,
+    );
+    if (duplicateName) {
+      res.status(409).json({ error: `An account for "${duplicateName.name}" already exists.` });
+      return;
+    }
+
+    const email = rawEmail || `${baseSlug}@atlastrails.in`;
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      res.status(400).json({ error: 'Provide a valid email address.' });
+      return;
+    }
+
+    const duplicateEmail = store.accounts.find(
+      (a) => a.email.toLowerCase() === email.toLowerCase(),
+    );
+    if (duplicateEmail) {
+      res.status(409).json({ error: `Email "${email}" is already assigned to ${duplicateEmail.name}.` });
+      return;
+    }
+
+    let id = baseSlug;
+    let suffix = 2;
+    while (store.accounts.some((a) => a.id === id)) {
+      id = `${baseSlug}-${suffix}`;
+      suffix += 1;
+    }
+
+    const newAccount: AccountHolder = {
+      id,
+      name,
+      username: id,
+      email,
+      role,
+      designation,
+    };
+
+    const roundedSalary = Math.round(initialSalaryRaw * 100) / 100;
+    const newSalary: SalaryRecord = {
+      id: `sal-${id}`,
+      employeeName: name,
+      roleTitle: `${designation} (${role === 'admin' ? 'Admin' : 'Account Holder'})`,
+      linkedAccountId: id,
+      initialSalary: roundedSalary,
+      currentSalary: roundedSalary,
+      isLocked: true,
+      createdAt: new Date().toISOString(),
+      revisions: [],
+    };
+
+    store.accounts = [...store.accounts, newAccount];
+    store.salaries = [...store.salaries, newSalary];
+    writeStore(store);
+
+    res.status(201).json({ account: newAccount, salary: newSalary });
+  });
+
   app.post('/api/company/opening-balance', requireAuth, (req: AuthenticatedRequest, res: Response) => {
     const actor = req.accountUser!;
     if (actor.role !== 'admin') {
@@ -718,7 +828,17 @@ async function startServer(): Promise<void> {
     const store = readStore();
     store.openingBalance = INITIAL_COMPANY_OPENING_BALANCE;
     store.transactions = INITIAL_SEED_TRANSACTIONS;
-    store.salaries = INITIAL_SEED_SALARIES;
+    store.salaries = store.accounts.map((acc) => ({
+      id: `sal-${acc.id}`,
+      employeeName: acc.name,
+      roleTitle: `${acc.designation} (${acc.role === 'admin' ? 'Admin' : 'Account Holder'})`,
+      linkedAccountId: acc.id,
+      initialSalary: 0,
+      currentSalary: 0,
+      isLocked: true,
+      createdAt: new Date().toISOString(),
+      revisions: [],
+    }));
     writeStore(store);
 
     res.json({

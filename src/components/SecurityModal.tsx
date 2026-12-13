@@ -46,6 +46,7 @@ export function SecurityModal({
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
+          'X-Atlas-Account': token,
         },
         body: JSON.stringify({ openingBalance: num }),
       });
@@ -69,7 +70,10 @@ export function SecurityModal({
     try {
       const res = await fetch('/api/accounting/reset-demo', {
         method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'X-Atlas-Account': token,
+        },
       });
       const data = await res.json();
       if (!res.ok) {
@@ -161,7 +165,7 @@ export function SecurityModal({
                 <div>
                   <p className="text-xs font-semibold text-slate-800">Reset Accounting Ledger</p>
                   <p className="text-xs text-slate-500">
-                    Clear all transactions, reset opening cash to ₹0, and keep the 4 accounts at ₹0 salary.
+                    Clear all transactions, reset opening cash to ₹0, and reset all company accounts to ₹0 salary.
                   </p>
                 </div>
                 <button
@@ -177,7 +181,7 @@ export function SecurityModal({
             </>
           ) : (
             <p className="text-xs text-slate-600">
-              Switch active account to <strong>Nitin (Admin)</strong> or <strong>Ritika (Admin)</strong> in the sidebar to edit the company opening cash balance or reset the ledger.
+              Switch active account to an Admin (such as <strong>Nitin</strong> or <strong>Ritika</strong>) in the sidebar to edit the company opening cash balance or reset the ledger.
             </p>
           )}
         </div>

@@ -7,10 +7,12 @@ import {
   LayoutDashboard,
   Plus,
   Settings,
+  UserPlus,
   Users,
   WalletCards,
 } from 'lucide-react';
 import { AccountLedgersView } from './components/AccountLedgersView.tsx';
+import { AddAccountModal } from './components/AddAccountModal.tsx';
 import { EntryModal } from './components/EntryModal.tsx';
 import { ExcelSyncView } from './components/ExcelSyncView.tsx';
 import { ExecutiveSummaryView } from './components/ExecutiveSummaryView.tsx';
@@ -71,6 +73,7 @@ export default function App() {
     isAdjustmentMode?: boolean;
   }>({ open: false });
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
+  const [addAccountModalOpen, setAddAccountModalOpen] = useState(false);
 
   const currentUser = useMemo(
     () => accounts.find((a) => a.id === activeAccountId) ?? accounts[0] ?? FIXED_ACCOUNT_HOLDERS[0],
@@ -81,9 +84,7 @@ export default function App() {
     setDataLoading(true);
     setAppError(null);
     try {
-      const res = await fetch('/api/accounting', {
-        headers: { 'X-Atlas-Account': activeAccountId },
-      });
+      const res = await fetch('/api/accounting');
       const data = await res.json();
       if (!res.ok) {
         setAppError(data.error ?? 'Failed to load company accounting data.');
@@ -100,10 +101,14 @@ export default function App() {
         const cached = localStorage.getItem(LOCAL_BACKUP_KEY);
         if (cached) {
           const parsed = JSON.parse(cached) as {
+            accounts?: AccountHolder[];
             openingBalance?: number;
             transactions?: LedgerTransaction[];
             salaries?: SalaryRecord[];
           };
+          if (Array.isArray(parsed.accounts) && parsed.accounts.length > 0) {
+            setAccounts(parsed.accounts);
+          }
           if (typeof parsed.openingBalance === 'number') setOpeningBalance(parsed.openingBalance);
           if (Array.isArray(parsed.transactions)) setTransactions(parsed.transactions);
           if (Array.isArray(parsed.salaries)) setSalaries(parsed.salaries);
@@ -115,7 +120,7 @@ export default function App() {
     } finally {
       setDataLoading(false);
     }
-  }, [activeAccountId]);
+  }, []);
 
   useEffect(() => {
     fetchAccountingData();
@@ -127,12 +132,12 @@ export default function App() {
     try {
       localStorage.setItem(
         LOCAL_BACKUP_KEY,
-        JSON.stringify({ openingBalance, transactions, salaries }),
+        JSON.stringify({ accounts, openingBalance, transactions, salaries }),
       );
     } catch {
       // ignore quota errors
     }
-  }, [dataLoading, openingBalance, transactions, salaries]);
+  }, [dataLoading, accounts, openingBalance, transactions, salaries]);
 
   async function handleDeleteTransaction(id: string) {
     setAppError(null);
@@ -166,12 +171,13 @@ export default function App() {
   );
 
   const referenceDate = useMemo(() => {
-    if (transactions.length === 0) return '2026-12-13';
+    const fallbackDate = new Date().toISOString().slice(0, 10);
+    if (transactions.length === 0) return fallbackDate;
     const latest = transactions.reduce(
       (max, tx) => (tx.date > max ? tx.date : max),
       transactions[0].date,
     );
-    return latest || '2026-12-13';
+    return latest || fallbackDate;
   }, [transactions]);
 
   const monthMetrics = useMemo(
@@ -253,6 +259,17 @@ export default function App() {
             </span>
           </div>
 
+          {currentUser.role === 'admin' && (
+            <button
+              type="button"
+              onClick={() => setAddAccountModalOpen(true)}
+              className="w-full h-8 px-2.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-[11px] font-semibold text-emerald-200 flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <UserPlus className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Add Company Account</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => setSettingsModalOpen(true)}
@@ -278,7 +295,7 @@ export default function App() {
                   {activeNav.label}
                 </h1>
                 <p className="text-[11px] text-slate-500 truncate">
-                  Atlas Trails · Active: {currentUser.name} ({accounts.length} Fixed Accounts)
+                  Atlas Trails · Active: {currentUser.name} ({accounts.length} Company Accounts)
                 </p>
               </div>
             </div>
@@ -326,7 +343,11 @@ export default function App() {
                 </>
               ) : (
                 <span className="text-xs font-medium text-slate-500 whitespace-nowrap px-2">
-                  View-Only · Admin: Nitin &amp; Ritika
+                  View-Only · Admin:{' '}
+                  {accounts
+                    .filter((a) => a.role === 'admin')
+                    .map((a) => a.name)
+                    .join(' & ')}
                 </span>
               )}
 
@@ -438,6 +459,7 @@ export default function App() {
                       isAdjustmentMode: false,
                     })
                   }
+                  onOpenAddAccount={() => setAddAccountModalOpen(true)}
                   onDeleteTransaction={handleDeleteTransaction}
                 />
               )}
@@ -514,6 +536,18 @@ export default function App() {
             setOpeningBalance(payload.openingBalance);
             setTransactions(payload.transactions);
             setSalaries(payload.salaries);
+          }}
+        />
+      )}
+
+      {/* Add Company Account Modal (Admin Only) */}
+      {addAccountModalOpen && currentUser.role === 'admin' && (
+        <AddAccountModal
+          token={currentUser.id}
+          onClose={() => setAddAccountModalOpen(false)}
+          onAccountCreated={(newAccount, newSalary) => {
+            setAccounts((prev) => [...prev, newAccount]);
+            setSalaries((prev) => [...prev, newSalary]);
           }}
         />
       )}

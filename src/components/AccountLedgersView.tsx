@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Plus, Search, SlidersHorizontal, Trash2 } from 'lucide-react';
+import { Plus, Search, SlidersHorizontal, Trash2, UserPlus } from 'lucide-react';
 import { formatINR } from '../lib/finance.ts';
 import {
   PAYMENT_MODES,
@@ -18,6 +18,7 @@ interface AccountLedgersViewProps {
   onSelectAccount: (accountId: string) => void;
   onQuickAdjust: (accountId: string) => void;
   onOpenNewEntry: (accountId?: string) => void;
+  onOpenAddAccount?: () => void;
   onDeleteTransaction: (id: string) => Promise<void>;
 }
 
@@ -36,6 +37,7 @@ export function AccountLedgersView({
   onSelectAccount,
   onQuickAdjust,
   onOpenNewEntry,
+  onOpenAddAccount,
   onDeleteTransaction,
 }: AccountLedgersViewProps) {
   const [searchQuery, setSearchQuery] = useState('');
@@ -61,7 +63,7 @@ export function AccountLedgersView({
 
   const activeAccountLabel =
     selectedAccountId === 'ALL'
-      ? 'All 4 Fixed Accounts'
+      ? 'All Company Accounts'
       : accountSummaries.find((s) => s.account.id === selectedAccountId)?.account.name ?? 'Selected Account';
 
   async function handleDelete(id: string) {
@@ -79,11 +81,33 @@ export function AccountLedgersView({
     <div className="space-y-6">
       {!isAdmin && (
         <div className="bg-slate-100 border border-slate-200 rounded-xl p-4 text-xs text-slate-600">
-          Read-only ledger view: Only Admins (Nitin and Ritika) can record entries, make +/- adjustments, or delete transactions.
+          Read-only ledger view: Only Admins can record entries, make +/- adjustments, add accounts, or delete transactions.
         </div>
       )}
 
-      {/* 4 Dedicated Receivables & Payables Account Cards */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="font-display text-base font-bold text-slate-900">
+            Company Accounts ({accountSummaries.length})
+          </h2>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Select any account card to filter its detailed ledger statement below.
+          </p>
+        </div>
+
+        {isAdmin && onOpenAddAccount && (
+          <button
+            type="button"
+            onClick={onOpenAddAccount}
+            className="h-9 px-3.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-800 whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <UserPlus className="w-3.5 h-3.5 text-emerald-600" aria-hidden="true" />
+            <span>Add Account</span>
+          </button>
+        )}
+      </div>
+
+      {/* Dedicated Receivables & Payables Account Cards */}
       <section aria-label="Account Holder Receivables and Payables Cards" className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         {accountSummaries.map((summary) => {
           const isSelected = selectedAccountId === summary.account.id;
@@ -112,7 +136,8 @@ export function AccountLedgersView({
                       {summary.account.name}
                     </h3>
                     <p className="text-xs text-slate-500">
-                      {summary.account.designation} · {summary.transactionCount} entries
+                      {summary.account.designation} · {summary.transactionCount}{' '}
+                      {summary.transactionCount === 1 ? 'entry' : 'entries'}
                     </p>
                   </button>
                   {isAdmin && (
@@ -199,7 +224,7 @@ export function AccountLedgersView({
               onChange={(e) => onSelectAccount(e.target.value)}
               className="h-9 px-2.5 rounded-lg border border-slate-300 bg-white text-xs text-slate-800"
             >
-              <option value="ALL">All 4 Accounts</option>
+              <option value="ALL">All Accounts ({accountSummaries.length})</option>
               {accountSummaries.map((s) => (
                 <option key={s.account.id} value={s.account.id}>
                   {s.account.name}

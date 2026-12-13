@@ -31,7 +31,7 @@ interface ExcelSyncViewProps {
 
 const MAPPING_FIELDS: { key: ExcelTargetField; label: string; hint: string }[] = [
   { key: 'date', label: 'Date', hint: 'YYYY-MM-DD or DD/MM/YYYY' },
-  { key: 'person', label: 'Person [Nitin/Rahul/Ritika/Amit]', hint: 'Account Holder' },
+  { key: 'person', label: 'Person [Account Name]', hint: 'Any Company Account Holder' },
   { key: 'type', label: 'Transaction Type', hint: 'Taken / Given / Expense / Revenue' },
   { key: 'paymentMode', label: 'Payment Mode', hint: 'UPI / NetBanking / Cash' },
   { key: 'payee', label: 'Payee / Where Spent', hint: 'Vendor, Hotel, Client, etc.' },
@@ -140,6 +140,7 @@ export function ExcelSyncView({
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
+          'X-Atlas-Account': token,
         },
         body: JSON.stringify({ transactions: payload }),
       });
@@ -155,7 +156,7 @@ export function ExcelSyncView({
       setRawRows([]);
       setStatusMessage({
         type: 'ok',
-        text: `Auto-distributed ${data.importedCount} Excel rows into the 4 accounts, Profit/Cost charts, and Payment Modes breakdown.`,
+        text: `Auto-distributed ${data.importedCount} Excel row${data.importedCount === 1 ? '' : 's'} into company accounts, Profit/Cost charts, and Payment Modes breakdown.`,
       });
     } catch {
       setStatusMessage({
@@ -178,25 +179,27 @@ export function ExcelSyncView({
                 Upload Excel / CSV &amp; Smart Column Mapping
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Upload any .xlsx, .xls, or .csv sheet. Map your columns below and confirm to auto-update the 4 accounts, charts, and Payment Modes.
+                Upload any .xlsx, .xls, or .csv sheet. Map your columns below and confirm to auto-update company accounts, charts, and Payment Modes.
               </p>
             </div>
             <FileSpreadsheet className="w-6 h-6 text-emerald-600 shrink-0" aria-hidden="true" />
           </div>
 
-          <input
-            ref={fileInputRef}
-            id="excel-upload-input"
-            type="file"
-            accept=".xlsx,.xls,.csv"
-            onChange={handleFileChange}
-            className="sr-only"
-          />
+          {isAdmin && (
+            <input
+              ref={fileInputRef}
+              id="excel-upload-input"
+              type="file"
+              accept=".xlsx,.xls,.csv"
+              onChange={handleFileChange}
+              className="sr-only"
+            />
+          )}
 
           <div className="border-2 border-dashed border-slate-300 rounded-xl p-6 text-center bg-slate-50/60 space-y-3">
             <p className="text-xs text-slate-600">
               {!isAdmin
-                ? 'View-only mode: Only Admins (Nitin and Ritika) can upload and import spreadsheets.'
+                ? 'View-only mode: Only Admins can upload and import spreadsheets.'
                 : fileName
                   ? `Loaded "${fileName}" (${rawRows.length} rows detected)`
                   : 'Choose an Excel or CSV file from your computer to map columns and preview rows.'}
@@ -249,7 +252,7 @@ export function ExcelSyncView({
               Export All Accounting Data
             </h3>
             <p className="text-xs text-slate-600 leading-relaxed">
-              Download a multi-sheet Excel workbook containing all transactions, 4-account receivables &amp; payables summaries, locked salaries, and revision history.
+              Download a multi-sheet Excel workbook containing all transactions, company account receivables &amp; payables summaries, locked salaries, and revision history.
             </p>
           </div>
           <button

@@ -226,7 +226,7 @@ test('guessColumnMapping and mapAndValidateExcelRows map arbitrary Excel headers
   assert.equal(validated[0].normalized?.amount, 14500);
 
   assert.equal(validated[1].isValid, false);
-  assert.ok(validated[1].errors.some((e) => e.includes('Nitin, Rahul, Ritika, or Amit')));
+  assert.ok(validated[1].errors.some((e) => e.includes('Person must match an account')));
 });
 
 test('computeCurrentSalary applies increments and decrements accurately', () => {
@@ -242,4 +242,38 @@ test('FIXED_ACCOUNT_HOLDERS grants Admin role exclusively to Nitin and Ritika', 
   const members = FIXED_ACCOUNT_HOLDERS.filter((a) => a.role === 'member').map((a) => a.id);
   assert.deepEqual(admins, ['nitin', 'ritika']);
   assert.deepEqual(members, ['rahul', 'amit']);
+});
+
+test('computeAccountLedgerSummaries supports newly added company accounts dynamically', () => {
+  const extended = [
+    ...FIXED_ACCOUNT_HOLDERS,
+    {
+      id: 'mehul',
+      name: 'Mehul',
+      username: 'mehul',
+      email: 'mehul@atlastrails.in',
+      role: 'member' as const,
+      designation: 'Fleet Operations',
+    },
+  ];
+  const summaries = computeAccountLedgerSummaries(extended, [
+    {
+      id: 'tx-m1',
+      date: '2026-12-13',
+      type: 'taken',
+      accountId: 'mehul',
+      accountName: 'Mehul',
+      category: 'Company Float',
+      payee: 'Company Account',
+      description: 'Trip advance',
+      amount: 12000,
+      paymentMode: 'UPI',
+      createdAt: '2026-12-13T10:00:00Z',
+      createdBy: 'nitin',
+    },
+  ]);
+  const mehul = summaries.find((s) => s.account.id === 'mehul');
+  assert.ok(mehul);
+  assert.equal(mehul.netAmount, 12000);
+  assert.equal(mehul.status, 'owes_company');
 });

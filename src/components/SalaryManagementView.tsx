@@ -69,6 +69,7 @@ export function SalaryManagementView({
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
+          'X-Atlas-Account': token,
         },
         body: JSON.stringify({
           employeeName: employeeName.trim(),
@@ -122,6 +123,7 @@ export function SalaryManagementView({
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
+          'X-Atlas-Account': token,
         },
         body: JSON.stringify({
           direction,
@@ -170,7 +172,7 @@ export function SalaryManagementView({
               One-Time Lock &amp; Audit-Safe Revision Rule
             </h2>
             <p className="text-xs text-slate-600 leading-relaxed">
-              Once a monthly salary is saved for the first time, it is permanently locked and cannot be overwritten or deleted. The 4 account holders (Nitin, Rahul, Ritika, Amit) default to ₹0, and any payroll change must be logged through <strong>Upgrade / Revise Salary (+/-)</strong> with an effective date and audit reason.
+              Once a monthly salary is saved for the first time, it is permanently locked and cannot be overwritten or deleted. Company account holders default to ₹0 unless configured on creation, and any payroll change must be logged through <strong>Upgrade / Revise Salary (+/-)</strong> with an effective date and audit reason.
             </p>
           </div>
         </div>
@@ -264,7 +266,7 @@ export function SalaryManagementView({
         </section>
       ) : (
         <div className="bg-slate-100 border border-slate-200 rounded-xl p-4 text-xs text-slate-600">
-          Read-only payroll view: Only Admins (Nitin and Ritika) can register initial salaries or log formal +/- revisions.
+          Read-only payroll view: Only Admins can register initial salaries or log formal +/- revisions.
         </div>
       )}
 
@@ -304,7 +306,7 @@ export function SalaryManagementView({
                         {sal.employeeName}
                         {sal.linkedAccountId && (
                           <span className="ml-2 text-[11px] font-normal text-slate-500">
-                            · Fixed Account
+                            · Company Account
                           </span>
                         )}
                       </td>

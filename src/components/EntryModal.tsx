@@ -36,12 +36,12 @@ export function EntryModal({
   const [accountId, setAccountId] = useState(initialAccountId ?? currentUser.id);
   const [type, setType] = useState<LedgerEntryType>(initialType);
   const [category, setCategory] = useState(
-    initialType === 'revenue'
-      ? 'Trip Bookings'
-      : initialType === 'taken'
-        ? 'Company Float'
-        : isAdjustmentMode
-          ? 'Balance Adjustment'
+    isAdjustmentMode
+      ? 'Balance Adjustment'
+      : initialType === 'revenue'
+        ? 'Trip Bookings'
+        : initialType === 'taken'
+          ? 'Company Float'
           : EXPENSE_CATEGORIES[0],
   );
   const [payee, setPayee] = useState(
@@ -86,6 +86,7 @@ export function EntryModal({
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
+          'X-Atlas-Account': token,
         },
         body: JSON.stringify({
           date,
@@ -202,6 +203,12 @@ export function EntryModal({
                         if (!payee) setPayee('Atlas Trails Company Account');
                       } else if (item.id === 'revenue') {
                         setCategory('Trip Bookings');
+                        if (payee === 'Atlas Trails Company Account') setPayee('');
+                      } else {
+                        if (!(EXPENSE_CATEGORIES as readonly string[]).includes(category)) {
+                          setCategory(EXPENSE_CATEGORIES[0]);
+                        }
+                        if (payee === 'Atlas Trails Company Account') setPayee('');
                       }
                     }}
                     className={`py-2 px-3 rounded-lg border text-xs font-semibold cursor-pointer text-left ${

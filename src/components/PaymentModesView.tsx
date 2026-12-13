@@ -121,7 +121,7 @@ export function PaymentModesView({
               selectedMode === 'ALL' ? 'text-slate-300' : 'text-slate-500'
             }`}
           >
-            {expenseTransactions.length} expense payments
+            {expenseTransactions.length} expense {expenseTransactions.length === 1 ? 'payment' : 'payments'}
           </span>
         </button>
 
@@ -164,7 +164,7 @@ export function PaymentModesView({
                   isActive ? 'text-slate-300' : 'text-slate-500'
                 }`}
               >
-                {count} payments · {pct}% share
+                {count} {count === 1 ? 'payment' : 'payments'} · {pct}% share
               </span>
             </button>
           );
@@ -184,7 +184,7 @@ export function PaymentModesView({
                 : `${selectedMode} Payment Drill-Down`}
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              {filteredExpenses.length} transactions totaling{' '}
+              {filteredExpenses.length} {filteredExpenses.length === 1 ? 'transaction' : 'transactions'} totaling{' '}
               <span className="font-mono tabular-nums font-semibold text-slate-900">
                 {formatINR(selectedTotal)}
               </span>
