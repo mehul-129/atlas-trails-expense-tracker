@@ -7,6 +7,7 @@ import {
   LayoutDashboard,
   Plus,
   Settings,
+  Sparkles,
   UserPlus,
   Users,
   WalletCards,
@@ -19,6 +20,8 @@ import { ExecutiveSummaryView } from './components/ExecutiveSummaryView.tsx';
 import { PaymentModesView } from './components/PaymentModesView.tsx';
 import { SalaryManagementView } from './components/SalaryManagementView.tsx';
 import { SecurityModal } from './components/SecurityModal.tsx';
+import { SmartAiView } from './components/SmartAiView.tsx';
+import type { AtlasStoreSnapshot } from './lib/aiActions.ts';
 import { exportAllDataToExcel } from './lib/excel.ts';
 import {
   computeAccountLedgerSummaries,
@@ -33,7 +36,7 @@ import type {
   SalaryRecord,
 } from './lib/types.ts';
 
-type ActiveTab = 'executive' | 'ledgers' | 'modes' | 'salary' | 'excel';
+type ActiveTab = 'executive' | 'ledgers' | 'modes' | 'salary' | 'excel' | 'ai';
 
 const LOCAL_BACKUP_KEY = 'atlas_trails_accounting_snapshot_v2';
 
@@ -50,6 +53,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'modes', label: 'Expense & Payment Modes', shortLabel: 'Modes', icon: CreditCard },
   { id: 'salary', label: 'Salary & Payroll', shortLabel: 'Payroll', icon: WalletCards },
   { id: 'excel', label: 'Excel Upload & Backup', shortLabel: 'Excel', icon: FileSpreadsheet },
+  { id: 'ai', label: 'Smart AI Copilot', shortLabel: 'Smart AI', icon: Sparkles },
 ];
 
 export default function App() {
@@ -159,6 +163,21 @@ export default function App() {
       setAppError('Network error while deleting transaction.');
     }
   }
+
+  const handleAiStoreSync = useCallback((nextStore: AtlasStoreSnapshot) => {
+    if (Array.isArray(nextStore.accounts) && nextStore.accounts.length > 0) {
+      setAccounts(nextStore.accounts);
+    }
+    if (typeof nextStore.openingBalance === 'number') {
+      setOpeningBalance(nextStore.openingBalance);
+    }
+    if (Array.isArray(nextStore.transactions)) {
+      setTransactions(nextStore.transactions);
+    }
+    if (Array.isArray(nextStore.salaries)) {
+      setSalaries(nextStore.salaries);
+    }
+  }, []);
 
   const accountSummaries = useMemo(
     () => computeAccountLedgerSummaries(accounts, transactions),
@@ -334,6 +353,15 @@ export default function App() {
 
                   <button
                     type="button"
+                    onClick={() => setActiveTab('ai')}
+                    className="hidden sm:inline-flex h-9 px-3 rounded-lg border border-emerald-600/40 bg-emerald-50 hover:bg-emerald-100 text-xs font-semibold text-emerald-800 whitespace-nowrap items-center gap-1.5 cursor-pointer"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Smart AI</span>
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={() => setActiveTab('excel')}
                     className="hidden sm:inline-flex h-9 px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 whitespace-nowrap items-center gap-1.5 cursor-pointer"
                   >
@@ -502,6 +530,16 @@ export default function App() {
                   salaries={salaries}
                   token={currentUser.id}
                   onImported={(imported) => setTransactions((prev) => [...imported, ...prev])}
+                  onStoreUpdated={handleAiStoreSync}
+                />
+              )}
+
+              {activeTab === 'ai' && (
+                <SmartAiView
+                  currentUser={currentUser}
+                  token={currentUser.id}
+                  onStoreUpdated={handleAiStoreSync}
+                  onNavigateExcel={() => setActiveTab('excel')}
                 />
               )}
             </>

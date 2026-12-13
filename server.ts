@@ -4,7 +4,21 @@ import path from 'node:path';
 import dotenv from 'dotenv';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { createServer as createViteServer } from 'vite';
+import {
+  areVoucherLinesBalanced,
+  calculateGstBreakdown,
+  deriveVoucherLines,
+  generateVoucherNumber,
+  inferVoucherType,
+  resolveCoaForCategory,
+} from './src/lib/accountingEngine.ts';
+import { applyAiActions, type AiAction } from './src/lib/aiActions.ts';
 import { computeCurrentSalary } from './src/lib/finance.ts';
+import {
+  GeminiApiHttpError,
+  interpretAccountingCommandWithAi,
+  interpretExcelRowsWithAi,
+} from './src/lib/geminiServer.ts';
 import {
   FIXED_ACCOUNT_HOLDERS,
   INITIAL_COMPANY_OPENING_BALANCE,
@@ -14,20 +28,21 @@ import {
 import {
   PAYMENT_MODES,
   type AccountHolder,
+  type AuditLogEntry,
+  type BillRecord,
+  type BillSettlementStatus,
+  type GstMode,
+  type GstRate,
   type LedgerEntryType,
   type LedgerTransaction,
   type PaymentMode,
   type SalaryRecord,
   type SalaryRevision,
+  type VoucherLine,
+  type VoucherType,
 } from './src/lib/types.ts';
 
 dotenv.config();
-
-/**
- * Persistence note:
- * See `src/lib/databaseGuide.ts` for step-by-step instructions on migrating
- * `readStore()` / `writeStore()` below to Supabase (PostgreSQL) or Firebase Firestore.
- */
 
 interface StoredCredential {
   salt: string;
@@ -36,11 +51,15 @@ interface StoredCredential {
 
 interface AtlasAccountingStore {
   initialized: boolean;
+  pinLockEnabled: boolean;
   accounts: AccountHolder[];
   credentials: Record<string, StoredCredential>;
   openingBalance: number;
   transactions: LedgerTransaction[];
   salaries: SalaryRecord[];
+  bills: BillRecord[];
+  lockedMonths: string[];
+  auditLogs: AuditLogEntry[];
 }
 
 interface AuthenticatedRequest extends Request {
@@ -58,6 +77,7 @@ const SESSION_SECRET =
 
 const TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
 const VALID_ENTRY_TYPES: LedgerEntryType[] = ['taken', 'given', 'expense', 'revenue'];
+const VALID_VOUCHER_TYPES: VoucherType[] = ['Payment', 'Receipt', 'Journal', 'Contra'];
 
 const loginAttempts = new Map<string, { count: number; resetAt: number }>();
 
@@ -78,15 +98,70 @@ function isValidFourDigitPin(pin: unknown): pin is string {
   return typeof pin === 'string' && /^\d{4}$/.test(pin.trim());
 }
 
+function appendAuditLog(
+  store: AtlasAccountingStore,
+  actor: AccountHolder,
+  action: string,
+  details: string,
+  reference?: string,
+): void {
+  const entry: AuditLogEntry = {
+    id: `aud-${crypto.randomUUID().slice(0, 8)}`,
+    timestamp: new Date().toISOString(),
+    actorId: actor.id,
+    actorName: actor.name,
+    action,
+    details,
+    reference,
+  };
+  store.auditLogs = [entry, ...store.auditLogs].slice(0, 1000);
+}
+
 function createInitialStore(): AtlasAccountingStore {
   return {
     initialized: false,
+    pinLockEnabled: false,
     accounts: FIXED_ACCOUNT_HOLDERS,
     credentials: {},
     openingBalance: INITIAL_COMPANY_OPENING_BALANCE,
     transactions: INITIAL_SEED_TRANSACTIONS,
     salaries: INITIAL_SEED_SALARIES,
+    bills: [],
+    lockedMonths: [],
+    auditLogs: [],
   };
+}
+
+function normalizeStoredTransactions(
+  txs: LedgerTransaction[],
+  accounts: AccountHolder[],
+): LedgerTransaction[] {
+  const runningList: LedgerTransaction[] = [];
+  // Assign missing voucherNumbers chronologically from oldest to newest
+  const chronological = [...txs].sort((a, b) =>
+    a.date !== b.date ? a.date.localeCompare(b.date) : a.createdAt.localeCompare(b.createdAt),
+  );
+  const byId = new Map<string, LedgerTransaction>();
+
+  for (const tx of chronological) {
+    const voucherType = inferVoucherType(tx);
+    const voucherNumber =
+      tx.voucherNumber || generateVoucherNumber(voucherType, runningList, tx.date);
+    const coa = resolveCoaForCategory(tx.category, tx.type, tx.coaId);
+    const normalized: LedgerTransaction = {
+      ...tx,
+      voucherType,
+      voucherNumber,
+      coaId: tx.coaId ?? coa.id,
+      coaName: tx.coaName ?? coa.name,
+      reconciled: tx.paymentMode === 'Cash' ? true : Boolean(tx.reconciled),
+    };
+    normalized.lines = deriveVoucherLines(normalized, accounts);
+    runningList.push(normalized);
+    byId.set(normalized.id, normalized);
+  }
+
+  return txs.map((orig) => byId.get(orig.id) ?? orig);
 }
 
 function readStore(): AtlasAccountingStore {
@@ -125,19 +200,28 @@ function readStore(): AtlasAccountingStore {
       }
     }
 
+    const accounts = [...FIXED_ACCOUNT_HOLDERS, ...customAccounts];
+    const rawTransactions = Array.isArray(parsed.transactions)
+      ? parsed.transactions
+      : INITIAL_SEED_TRANSACTIONS;
+
     return {
       initialized: Boolean(parsed.initialized),
-      accounts: [...FIXED_ACCOUNT_HOLDERS, ...customAccounts],
+      pinLockEnabled: Boolean(parsed.pinLockEnabled),
+      accounts,
       credentials:
         parsed.credentials && typeof parsed.credentials === 'object' ? parsed.credentials : {},
       openingBalance:
         typeof parsed.openingBalance === 'number' && Number.isFinite(parsed.openingBalance)
           ? parsed.openingBalance
           : INITIAL_COMPANY_OPENING_BALANCE,
-      transactions: Array.isArray(parsed.transactions)
-        ? parsed.transactions
-        : INITIAL_SEED_TRANSACTIONS,
+      transactions: normalizeStoredTransactions(rawTransactions, accounts),
       salaries: Array.isArray(parsed.salaries) ? parsed.salaries : INITIAL_SEED_SALARIES,
+      bills: Array.isArray(parsed.bills) ? parsed.bills : [],
+      lockedMonths: Array.isArray(parsed.lockedMonths)
+        ? parsed.lockedMonths.filter((m): m is string => /^\d{4}-\d{2}$/.test(String(m)))
+        : [],
+      auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
     };
   } catch {
     const fallback = createInitialStore();
@@ -248,13 +332,36 @@ function validateTransactionPayload(
   body: Record<string, unknown>,
   store: AtlasAccountingStore,
   actor: AccountHolder,
+  extraExisting: LedgerTransaction[] = [],
 ): { ok: true; tx: LedgerTransaction } | { ok: false; status: number; error: string } {
   const rawDate = typeof body.date === 'string' ? body.date.trim() : '';
   if (!/^\d{4}-\d{2}-\d{2}$/.test(rawDate)) {
     return { ok: false, status: 400, error: 'Valid date (YYYY-MM-DD) is required.' };
   }
 
-  const type = body.type as LedgerEntryType;
+  const monthKey = rawDate.slice(0, 7);
+  if (store.lockedMonths.includes(monthKey)) {
+    return {
+      ok: false,
+      status: 423,
+      error: `Month ${monthKey} is locked for accounting close. Post an adjusting Journal Voucher in an open month or unlock the period first.`,
+    };
+  }
+
+  const requestedVoucherType = VALID_VOUCHER_TYPES.includes(body.voucherType as VoucherType)
+    ? (body.voucherType as VoucherType)
+    : undefined;
+
+  const type = VALID_ENTRY_TYPES.includes(body.type as LedgerEntryType)
+    ? (body.type as LedgerEntryType)
+    : requestedVoucherType === 'Receipt'
+      ? 'revenue'
+      : requestedVoucherType === 'Contra'
+        ? 'expense'
+        : requestedVoucherType === 'Journal'
+          ? 'given'
+          : (body.type as LedgerEntryType);
+
   if (!VALID_ENTRY_TYPES.includes(type)) {
     return {
       ok: false,
@@ -265,18 +372,34 @@ function validateTransactionPayload(
 
   const requestedAccountId =
     typeof body.accountId === 'string' ? body.accountId.trim().toLowerCase() : actor.id;
-  const account = store.accounts.find((a) => a.id === requestedAccountId);
-  if (!account) {
-    const validNames = store.accounts.map((a) => a.name).join(', ');
-    return {
-      ok: false,
-      status: 400,
-      error: `Account holder must be one of: ${validNames}.`,
-    };
+  const account = store.accounts.find((a) => a.id === requestedAccountId) ?? actor;
+
+  let customLines: VoucherLine[] | undefined;
+  let computedAmount = typeof body.amount === 'number' ? body.amount : Number(body.amount);
+
+  if (requestedVoucherType === 'Journal' && Array.isArray(body.lines) && body.lines.length >= 2) {
+    const parsedLines: VoucherLine[] = body.lines.map((l) => {
+      const lineObj = (l ?? {}) as Record<string, unknown>;
+      return {
+        coaId: String(lineObj.coaId ?? '').trim(),
+        coaName: String(lineObj.coaName ?? '').trim().slice(0, 100),
+        debit: Math.round(Math.max(0, Number(lineObj.debit ?? 0)) * 100) / 100,
+        credit: Math.round(Math.max(0, Number(lineObj.credit ?? 0)) * 100) / 100,
+      };
+    });
+    if (!areVoucherLinesBalanced(parsedLines)) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'Double-entry validation failed: Total Debit (Dr) must equal Total Credit (Cr) and exceed ₹0.',
+      };
+    }
+    customLines = parsedLines;
+    computedAmount =
+      Math.round(parsedLines.reduce((s, l) => s + l.debit, 0) * 100) / 100;
   }
 
-  const amount = typeof body.amount === 'number' ? body.amount : Number(body.amount);
-  if (!Number.isFinite(amount) || amount <= 0 || amount > 100000000) {
+  if (!Number.isFinite(computedAmount) || computedAmount <= 0 || computedAmount > 100000000) {
     return {
       ok: false,
       status: 400,
@@ -284,7 +407,12 @@ function validateTransactionPayload(
     };
   }
 
-  const paymentMode = body.paymentMode as PaymentMode;
+  const paymentMode = PAYMENT_MODES.includes(body.paymentMode as PaymentMode)
+    ? (body.paymentMode as PaymentMode)
+    : requestedVoucherType === 'Contra'
+      ? 'NetBanking'
+      : (body.paymentMode as PaymentMode);
+
   if (!PAYMENT_MODES.includes(paymentMode)) {
     return {
       ok: false,
@@ -295,38 +423,132 @@ function validateTransactionPayload(
 
   const category = typeof body.category === 'string' ? body.category.trim().slice(0, 80) : '';
   if (!category) {
-    return { ok: false, status: 400, error: 'Category is required.' };
+    return { ok: false, status: 400, error: 'Category / Ledger Head is required.' };
   }
 
   const payee = typeof body.payee === 'string' ? body.payee.trim().slice(0, 120) : '';
   if (!payee) {
-    return { ok: false, status: 400, error: 'Vendor / Payee name is required.' };
+    return { ok: false, status: 400, error: 'Vendor / Payee / Party name is required.' };
   }
 
   const description =
     typeof body.description === 'string' ? body.description.trim().slice(0, 240) : '';
   if (!description) {
-    return { ok: false, status: 400, error: 'Remarks / Notes are required.' };
+    return { ok: false, status: 400, error: 'Narration / Remarks are required.' };
   }
 
-  return {
-    ok: true,
-    tx: {
-      id: `tx-${crypto.randomUUID().slice(0, 8)}`,
-      date: rawDate,
-      type,
-      accountId: account.id,
-      accountName: account.name,
-      category,
-      payee,
-      description,
-      amount: Math.round(amount * 100) / 100,
-      paymentMode,
-      isAdjustment: Boolean(body.isAdjustment),
-      createdAt: new Date().toISOString(),
-      createdBy: actor.id,
-    },
+  const contraDirection =
+    body.contraDirection === 'cash_to_bank'
+      ? 'cash_to_bank'
+      : body.contraDirection === 'bank_to_cash'
+        ? 'bank_to_cash'
+        : undefined;
+
+  const voucherType = inferVoucherType({
+    type,
+    voucherType: requestedVoucherType,
+    contraDirection,
+  });
+
+  const gstRateRaw = Number(body.gstRate ?? 0);
+  const gstRate: GstRate =
+    gstRateRaw === 5 || gstRateRaw === 12 || gstRateRaw === 18 ? gstRateRaw : 0;
+  const gstMode: GstMode = body.gstMode === 'igst' ? 'igst' : 'cgst_sgst';
+  const tdsRate =
+    typeof body.tdsRate === 'number' && Number.isFinite(body.tdsRate) && body.tdsRate >= 0
+      ? Math.min(30, body.tdsRate)
+      : 0;
+  const isGstInclusive = body.isGstInclusive !== false;
+
+  const breakdown = customLines
+    ? {
+        baseAmount: computedAmount,
+        gstRate: 0 as GstRate,
+        gstMode,
+        gstAmount: 0,
+        cgstAmount: 0,
+        sgstAmount: 0,
+        igstAmount: 0,
+        tdsRate,
+        tdsAmount: tdsRate > 0 ? Math.round((computedAmount * tdsRate) / 100 * 100) / 100 : 0,
+        totalAmount: computedAmount,
+      }
+    : calculateGstBreakdown({
+        amount: computedAmount,
+        gstRate,
+        gstMode,
+        isInclusive: isGstInclusive,
+        tdsRate,
+      });
+
+  const voucherNumber = generateVoucherNumber(
+    voucherType,
+    [...extraExisting, ...store.transactions],
+    rawDate,
+  );
+  const explicitCoaId = typeof body.coaId === 'string' ? body.coaId.trim() : undefined;
+  const resolvedCoa = resolveCoaForCategory(category, type, explicitCoaId);
+
+  const invoiceNumber =
+    typeof body.invoiceNumber === 'string' ? body.invoiceNumber.trim().slice(0, 60) : '';
+  const partyGstin =
+    typeof body.partyGstin === 'string' ? body.partyGstin.trim().toUpperCase().slice(0, 20) : '';
+  const billAttachmentName =
+    typeof body.billAttachmentName === 'string' ? body.billAttachmentName.trim().slice(0, 120) : '';
+  const billAttachmentDataUrl =
+    typeof body.billAttachmentDataUrl === 'string' &&
+    body.billAttachmentDataUrl.startsWith('data:') &&
+    body.billAttachmentDataUrl.length <= 750000
+      ? body.billAttachmentDataUrl
+      : '';
+
+  const tx: LedgerTransaction = {
+    id: `tx-${crypto.randomUUID().slice(0, 8)}`,
+    date: rawDate,
+    type,
+    voucherType,
+    voucherNumber,
+    coaId: resolvedCoa.id,
+    coaName: resolvedCoa.name,
+    contraDirection,
+    accountId: account.id,
+    accountName: account.name,
+    category,
+    payee,
+    description,
+    amount: breakdown.totalAmount,
+    baseAmount: breakdown.baseAmount,
+    gstRate: breakdown.gstRate,
+    gstMode: breakdown.gstMode,
+    gstAmount: breakdown.gstAmount,
+    cgstAmount: breakdown.cgstAmount,
+    sgstAmount: breakdown.sgstAmount,
+    igstAmount: breakdown.igstAmount,
+    tdsRate: breakdown.tdsRate || undefined,
+    tdsAmount: breakdown.tdsAmount || undefined,
+    invoiceNumber: invoiceNumber || undefined,
+    partyGstin: partyGstin || undefined,
+    billAttachmentName: billAttachmentName || undefined,
+    billAttachmentDataUrl: billAttachmentDataUrl || undefined,
+    paymentMode,
+    isAdjustment: Boolean(body.isAdjustment),
+    reconciled: paymentMode === 'Cash',
+    createdAt: new Date().toISOString(),
+    createdBy: actor.id,
+    lines: customLines,
   };
+
+  tx.lines = deriveVoucherLines(tx, store.accounts);
+
+  return { ok: true, tx };
+}
+
+function computeBillStatus(totalAmount: number, paidAmount: number, dueDate: string): BillSettlementStatus {
+  if (paidAmount >= totalAmount - 0.01) return 'Paid';
+  if (paidAmount > 0.01) return 'Partially Paid';
+  const today = new Date().toISOString().slice(0, 10);
+  if (dueDate && dueDate < today) return 'Overdue';
+  return 'Unpaid';
 }
 
 function requireAuth(req: AuthenticatedRequest, _res: Response, next: NextFunction): void {
@@ -357,12 +579,13 @@ function requireAuth(req: AuthenticatedRequest, _res: Response, next: NextFuncti
 
 async function startServer(): Promise<void> {
   const app = express();
-  app.use(express.json({ limit: '2mb' }));
+  app.use(express.json({ limit: '3mb' }));
 
   app.get('/api/auth/status', (_req: Request, res: Response) => {
     const store = readStore();
     res.json({
       initialized: isVaultConfigured(store),
+      pinLockEnabled: store.pinLockEnabled,
       accounts: store.accounts.map((a) => ({
         id: a.id,
         name: a.name,
@@ -402,11 +625,11 @@ async function startServer(): Promise<void> {
 
     store.credentials = credentials;
     store.initialized = true;
+    const adminUser = store.accounts.find((a) => a.role === 'admin') ?? store.accounts[0];
+    appendAuditLog(store, adminUser, 'Vault Activated', 'Configured initial 4-digit access PINs.');
     writeStore(store);
 
-    const adminUser = store.accounts.find((a) => a.role === 'admin') ?? store.accounts[0];
     const token = signSessionToken(adminUser.id);
-
     res.status(201).json({ token, user: adminUser });
   });
 
@@ -485,15 +708,35 @@ async function startServer(): Promise<void> {
 
     store.credentials[target.id] = hashPin(newPin);
     store.initialized = true;
+    appendAuditLog(store, actor, 'PIN Updated', `Updated 4-digit access PIN for ${target.name}.`);
     writeStore(store);
 
     res.json({ ok: true, accountId: target.id });
   });
 
+  app.post('/api/accounting/pin-lock', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const actor = req.accountUser!;
+    if (actor.role !== 'admin') {
+      res.status(403).json({ error: 'Only Admins (Nitin or Ritika) can toggle the PIN Lock Wall.' });
+      return;
+    }
+    const store = readStore();
+    const enabled = Boolean(req.body?.enabled);
+    store.pinLockEnabled = enabled;
+    appendAuditLog(
+      store,
+      actor,
+      'Security Setting',
+      `${enabled ? 'Enabled' : 'Disabled'} workspace PIN Login Wall.`,
+    );
+    writeStore(store);
+    res.json({ pinLockEnabled: store.pinLockEnabled, initialized: isVaultConfigured(store) });
+  });
+
   app.post('/api/auth/register', (_req: Request, res: Response) => {
     res
       .status(403)
-      .json({ error: 'Public sign-ups are disabled. Access is limited to Nitin, Rahul, Ritika, and Amit.' });
+      .json({ error: 'Public sign-ups are disabled. Access is limited to authorized accounts.' });
   });
 
   // Main accounting payload
@@ -504,6 +747,11 @@ async function startServer(): Promise<void> {
       openingBalance: store.openingBalance,
       transactions: store.transactions,
       salaries: store.salaries,
+      bills: store.bills,
+      lockedMonths: store.lockedMonths,
+      auditLogs: store.auditLogs,
+      pinLockEnabled: store.pinLockEnabled,
+      vaultInitialized: isVaultConfigured(store),
     });
   });
 
@@ -538,10 +786,11 @@ async function startServer(): Promise<void> {
     }
 
     const store = readStore();
-    const baseSlug = name
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '') || `member-${crypto.randomUUID().slice(0, 4)}`;
+    const baseSlug =
+      name
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '') || `member-${crypto.randomUUID().slice(0, 4)}`;
 
     const duplicateName = store.accounts.find(
       (a) => a.name.toLowerCase() === name.toLowerCase() || a.username.toLowerCase() === baseSlug,
@@ -596,9 +845,16 @@ async function startServer(): Promise<void> {
 
     store.accounts = [...store.accounts, newAccount];
     store.salaries = [...store.salaries, newSalary];
+    appendAuditLog(
+      store,
+      actor,
+      'Account Created',
+      `Added ${role} account for ${name} (${designation}) with ₹${roundedSalary.toLocaleString('en-IN')} initial salary.`,
+      id,
+    );
     writeStore(store);
 
-    res.status(201).json({ account: newAccount, salary: newSalary });
+    res.status(201).json({ account: newAccount, salary: newSalary, auditLogs: store.auditLogs });
   });
 
   app.post('/api/company/opening-balance', requireAuth, (req: AuthenticatedRequest, res: Response) => {
@@ -614,8 +870,14 @@ async function startServer(): Promise<void> {
     }
     const store = readStore();
     store.openingBalance = Math.round(openingBalance * 100) / 100;
+    appendAuditLog(
+      store,
+      actor,
+      'Opening Balance Updated',
+      `Set opening Bank/Capital balance to ₹${store.openingBalance.toLocaleString('en-IN')}.`,
+    );
     writeStore(store);
-    res.json({ openingBalance: store.openingBalance });
+    res.json({ openingBalance: store.openingBalance, auditLogs: store.auditLogs });
   });
 
   app.post('/api/transactions', requireAuth, (req: AuthenticatedRequest, res: Response) => {
@@ -632,8 +894,15 @@ async function startServer(): Promise<void> {
     }
 
     store.transactions = [check.tx, ...store.transactions];
+    appendAuditLog(
+      store,
+      actor,
+      `${check.tx.voucherType} Voucher Posted`,
+      `${check.tx.voucherNumber} · ${check.tx.payee} · ₹${check.tx.amount.toLocaleString('en-IN')} (${check.tx.paymentMode})`,
+      check.tx.voucherNumber,
+    );
     writeStore(store);
-    res.status(201).json({ transaction: check.tx });
+    res.status(201).json({ transaction: check.tx, auditLogs: store.auditLogs });
   });
 
   app.post('/api/transactions/bulk', requireAuth, (req: AuthenticatedRequest, res: Response) => {
@@ -656,7 +925,12 @@ async function startServer(): Promise<void> {
     const validated: LedgerTransaction[] = [];
 
     for (let i = 0; i < items.length; i += 1) {
-      const check = validateTransactionPayload((items[i] ?? {}) as Record<string, unknown>, store, actor);
+      const check = validateTransactionPayload(
+        (items[i] ?? {}) as Record<string, unknown>,
+        store,
+        actor,
+        validated,
+      );
       if (!check.ok) {
         res.status(check.status).json({ error: `Row ${i + 1}: ${check.error}` });
         return;
@@ -665,9 +939,55 @@ async function startServer(): Promise<void> {
     }
 
     store.transactions = [...validated, ...store.transactions];
+    appendAuditLog(
+      store,
+      actor,
+      'Excel Bulk Import',
+      `Imported ${validated.length} accounting voucher(s) from spreadsheet.`,
+      validated[0]?.voucherNumber,
+    );
     writeStore(store);
 
-    res.status(201).json({ importedCount: validated.length, transactions: validated });
+    res.status(201).json({
+      importedCount: validated.length,
+      transactions: validated,
+      auditLogs: store.auditLogs,
+    });
+  });
+
+  app.post('/api/transactions/:id/reconcile', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const actor = req.accountUser!;
+    if (actor.role !== 'admin') {
+      res.status(403).json({ error: 'Only Admins can update Bank Reconciliation status.' });
+      return;
+    }
+    const store = readStore();
+    const idx = store.transactions.findIndex((t) => t.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Voucher not found.' });
+      return;
+    }
+    const target = store.transactions[idx];
+    if (target.paymentMode === 'Cash') {
+      res.status(400).json({ error: 'Cash-in-Hand vouchers are settled immediately and do not require bank clearance.' });
+      return;
+    }
+    const reconciled = Boolean(req.body?.reconciled);
+    const updated: LedgerTransaction = {
+      ...target,
+      reconciled,
+      reconciledDate: reconciled ? new Date().toISOString().slice(0, 10) : undefined,
+    };
+    store.transactions[idx] = updated;
+    appendAuditLog(
+      store,
+      actor,
+      'Bank Reconciliation (BRS)',
+      `Marked ${target.voucherNumber ?? target.id} (${target.payee}) as ${reconciled ? 'Cleared in Bank' : 'Uncleared'}.`,
+      target.voucherNumber,
+    );
+    writeStore(store);
+    res.json({ transaction: updated, auditLogs: store.auditLogs });
   });
 
   app.delete('/api/transactions/:id', requireAuth, (req: AuthenticatedRequest, res: Response) => {
@@ -683,9 +1003,256 @@ async function startServer(): Promise<void> {
       res.status(404).json({ error: 'Transaction not found.' });
       return;
     }
+    const monthKey = target.date.slice(0, 7);
+    if (store.lockedMonths.includes(monthKey)) {
+      res.status(423).json({
+        error: `Cannot delete ${target.voucherNumber ?? target.id}: month ${monthKey} is locked. Post a reversing Journal Voucher in an open month instead.`,
+      });
+      return;
+    }
     store.transactions = store.transactions.filter((t) => t.id !== id);
+    appendAuditLog(
+      store,
+      actor,
+      'Voucher Deleted',
+      `Deleted ${target.voucherNumber ?? target.type.toUpperCase()} for ${target.payee} (₹${target.amount.toLocaleString('en-IN')}).`,
+      target.voucherNumber,
+    );
     writeStore(store);
-    res.json({ deletedId: id });
+    res.json({ deletedId: id, auditLogs: store.auditLogs });
+  });
+
+  // Month-End Period Lock
+  app.post('/api/accounting/period-lock', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const actor = req.accountUser!;
+    if (actor.role !== 'admin') {
+      res.status(403).json({ error: 'Only Admins (Nitin or Ritika) can lock or unlock accounting months.' });
+      return;
+    }
+    const month = typeof req.body?.month === 'string' ? req.body.month.trim() : '';
+    const locked = Boolean(req.body?.locked);
+    if (!/^\d{4}-\d{2}$/.test(month)) {
+      res.status(400).json({ error: 'Month must be in YYYY-MM format (e.g. 2026-12).' });
+      return;
+    }
+    const store = readStore();
+    const set = new Set(store.lockedMonths);
+    if (locked) set.add(month);
+    else set.delete(month);
+    store.lockedMonths = Array.from(set).sort().reverse();
+    appendAuditLog(
+      store,
+      actor,
+      locked ? 'Month Locked' : 'Month Unlocked',
+      `${locked ? 'Locked' : 'Re-opened'} accounting period ${month}.`,
+      month,
+    );
+    writeStore(store);
+    res.json({ lockedMonths: store.lockedMonths, auditLogs: store.auditLogs });
+  });
+
+  // Bills & Client Invoices
+  app.get('/api/bills', requireAuth, (_req: AuthenticatedRequest, res: Response) => {
+    const store = readStore();
+    res.json({ bills: store.bills });
+  });
+
+  app.post('/api/bills', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const actor = req.accountUser!;
+    if (actor.role !== 'admin') {
+      res.status(403).json({ error: 'Only Admins can create vendor bills or client invoices.' });
+      return;
+    }
+
+    const kind = req.body?.kind === 'client_invoice' ? 'client_invoice' : 'vendor_bill';
+    const date = typeof req.body?.date === 'string' ? req.body.date.trim() : '';
+    const dueDate = typeof req.body?.dueDate === 'string' ? req.body.dueDate.trim() : date;
+    const partyName = typeof req.body?.partyName === 'string' ? req.body.partyName.trim().slice(0, 120) : '';
+    const partyGstin = typeof req.body?.partyGstin === 'string' ? req.body.partyGstin.trim().toUpperCase().slice(0, 20) : '';
+    const invoiceNumber = typeof req.body?.invoiceNumber === 'string' ? req.body.invoiceNumber.trim().slice(0, 60) : '';
+    const category = typeof req.body?.category === 'string' ? req.body.category.trim().slice(0, 80) : '';
+    const notes = typeof req.body?.notes === 'string' ? req.body.notes.trim().slice(0, 240) : '';
+    const amountRaw = Number(req.body?.amount);
+    const gstRateRaw = Number(req.body?.gstRate ?? 0);
+    const gstRate: GstRate = gstRateRaw === 5 || gstRateRaw === 12 || gstRateRaw === 18 ? gstRateRaw : 0;
+    const isGstInclusive = req.body?.isGstInclusive !== false;
+
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{4}-\d{2}-\d{2}$/.test(dueDate)) {
+      res.status(400).json({ error: 'Valid bill date and due date (YYYY-MM-DD) are required.' });
+      return;
+    }
+    if (!partyName || !invoiceNumber || !category) {
+      res.status(400).json({ error: 'Party name, invoice number, and category are required.' });
+      return;
+    }
+    if (!Number.isFinite(amountRaw) || amountRaw <= 0) {
+      res.status(400).json({ error: 'Invoice amount must be greater than ₹0.' });
+      return;
+    }
+
+    const breakdown = calculateGstBreakdown({
+      amount: amountRaw,
+      gstRate,
+      gstMode: 'cgst_sgst',
+      isInclusive: isGstInclusive,
+    });
+
+    const attachmentName =
+      typeof req.body?.attachmentName === 'string' ? req.body.attachmentName.trim().slice(0, 120) : '';
+    const attachmentDataUrl =
+      typeof req.body?.attachmentDataUrl === 'string' &&
+      req.body.attachmentDataUrl.startsWith('data:') &&
+      req.body.attachmentDataUrl.length <= 750000
+        ? req.body.attachmentDataUrl
+        : '';
+
+    const store = readStore();
+    const bill: BillRecord = {
+      id: `bill-${crypto.randomUUID().slice(0, 8)}`,
+      kind,
+      date,
+      dueDate,
+      partyName,
+      partyGstin: partyGstin || undefined,
+      invoiceNumber,
+      category,
+      baseAmount: breakdown.baseAmount,
+      gstRate: breakdown.gstRate,
+      gstAmount: breakdown.gstAmount,
+      totalAmount: breakdown.totalAmount,
+      paidAmount: 0,
+      status: computeBillStatus(breakdown.totalAmount, 0, dueDate),
+      notes: notes || undefined,
+      attachmentName: attachmentName || undefined,
+      attachmentDataUrl: attachmentDataUrl || undefined,
+      createdAt: new Date().toISOString(),
+      createdBy: actor.id,
+    };
+
+    store.bills = [bill, ...store.bills];
+    appendAuditLog(
+      store,
+      actor,
+      kind === 'client_invoice' ? 'Client Invoice Created' : 'Vendor Bill Logged',
+      `${invoiceNumber} · ${partyName} · Total ₹${bill.totalAmount.toLocaleString('en-IN')}`,
+      invoiceNumber,
+    );
+    writeStore(store);
+
+    res.status(201).json({ bill, auditLogs: store.auditLogs });
+  });
+
+  app.post('/api/bills/:id/pay', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const actor = req.accountUser!;
+    if (actor.role !== 'admin') {
+      res.status(403).json({ error: 'Only Admins can record bill payments or invoice receipts.' });
+      return;
+    }
+
+    const store = readStore();
+    const idx = store.bills.findIndex((b) => b.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Bill / Invoice not found.' });
+      return;
+    }
+    const bill = store.bills[idx];
+    const remaining = Math.round((bill.totalAmount - bill.paidAmount) * 100) / 100;
+    if (remaining <= 0.01) {
+      res.status(400).json({ error: 'This bill/invoice is already fully Paid.' });
+      return;
+    }
+
+    const payAmount = Number(req.body?.amount ?? remaining);
+    const paymentDate =
+      typeof req.body?.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.body.date.trim())
+        ? req.body.date.trim()
+        : new Date().toISOString().slice(0, 10);
+    const paymentMode = PAYMENT_MODES.includes(req.body?.paymentMode as PaymentMode)
+      ? (req.body.paymentMode as PaymentMode)
+      : 'UPI';
+
+    if (!Number.isFinite(payAmount) || payAmount <= 0 || payAmount > remaining + 0.01) {
+      res.status(400).json({ error: `Payment amount must be between ₹1 and ₹${remaining.toLocaleString('en-IN')}.` });
+      return;
+    }
+
+    // Proportional GST on settled installment
+    const proportion = bill.totalAmount > 0 ? Math.min(1, payAmount / bill.totalAmount) : 1;
+    const isClientInvoice = bill.kind === 'client_invoice';
+
+    const txCheck = validateTransactionPayload(
+      {
+        date: paymentDate,
+        accountId: actor.id,
+        type: isClientInvoice ? 'revenue' : 'expense',
+        voucherType: isClientInvoice ? 'Receipt' : 'Payment',
+        category: bill.category,
+        payee: bill.partyName,
+        amount: Math.round(payAmount * 100) / 100,
+        paymentMode,
+        description: `${isClientInvoice ? 'Invoice receipt' : 'Bill payment'} against ${bill.invoiceNumber} (${Math.round(proportion * 100)}%)`,
+        gstRate: bill.gstRate,
+        gstMode: 'cgst_sgst',
+        isGstInclusive: true,
+        invoiceNumber: bill.invoiceNumber,
+        partyGstin: bill.partyGstin,
+      },
+      store,
+      actor,
+    );
+
+    if (!txCheck.ok) {
+      res.status(txCheck.status).json({ error: txCheck.error });
+      return;
+    }
+
+    const nextPaid = Math.min(bill.totalAmount, Math.round((bill.paidAmount + payAmount) * 100) / 100);
+    const updatedBill: BillRecord = {
+      ...bill,
+      paidAmount: nextPaid,
+      status: computeBillStatus(bill.totalAmount, nextPaid, bill.dueDate),
+    };
+
+    store.bills[idx] = updatedBill;
+    store.transactions = [txCheck.tx, ...store.transactions];
+    appendAuditLog(
+      store,
+      actor,
+      isClientInvoice ? 'Invoice Receipt Posted' : 'Vendor Bill Paid',
+      `${txCheck.tx.voucherNumber} · ${bill.invoiceNumber} (${bill.partyName}) · ₹${payAmount.toLocaleString('en-IN')} via ${paymentMode}`,
+      txCheck.tx.voucherNumber,
+    );
+    writeStore(store);
+
+    res.status(201).json({
+      bill: updatedBill,
+      transaction: txCheck.tx,
+      auditLogs: store.auditLogs,
+    });
+  });
+
+  app.delete('/api/bills/:id', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const actor = req.accountUser!;
+    if (actor.role !== 'admin') {
+      res.status(403).json({ error: 'Only Admins can delete pending bills.' });
+      return;
+    }
+    const store = readStore();
+    const target = store.bills.find((b) => b.id === req.params.id);
+    if (!target) {
+      res.status(404).json({ error: 'Bill not found.' });
+      return;
+    }
+    store.bills = store.bills.filter((b) => b.id !== req.params.id);
+    appendAuditLog(
+      store,
+      actor,
+      'Bill Removed',
+      `Removed ${target.invoiceNumber} (${target.partyName}).`,
+      target.invoiceNumber,
+    );
+    writeStore(store);
+    res.json({ deletedId: req.params.id, auditLogs: store.auditLogs });
   });
 
   // Salary & Fixed Payroll Management (One-Time Lock + Upgrade/Revise Only)
@@ -733,15 +1300,22 @@ async function startServer(): Promise<void> {
       roleTitle,
       initialSalary: rounded,
       currentSalary: rounded,
-      isLocked: true, // Strictly locked upon first save
+      isLocked: true,
       createdAt: new Date().toISOString(),
       revisions: [],
     };
 
     store.salaries = [...store.salaries, record];
+    appendAuditLog(
+      store,
+      actor,
+      'Salary Locked',
+      `Set and locked monthly salary for ${employeeName} (${roleTitle}) at ₹${rounded.toLocaleString('en-IN')}.`,
+      record.id,
+    );
     writeStore(store);
 
-    res.status(201).json({ salary: record });
+    res.status(201).json({ salary: record, auditLogs: store.auditLogs });
   });
 
   app.post('/api/salaries/:id/revise', requireAuth, (req: AuthenticatedRequest, res: Response) => {
@@ -814,9 +1388,16 @@ async function startServer(): Promise<void> {
     };
 
     store.salaries[index] = updated;
+    appendAuditLog(
+      store,
+      actor,
+      'Salary Revised',
+      `Revised ${target.employeeName} by ${signedDelta >= 0 ? '+' : ''}₹${signedDelta.toLocaleString('en-IN')} to ₹${updated.currentSalary.toLocaleString('en-IN')} (${reason}).`,
+      target.id,
+    );
     writeStore(store);
 
-    res.status(201).json({ salary: updated });
+    res.status(201).json({ salary: updated, auditLogs: store.auditLogs });
   });
 
   app.post('/api/accounting/reset-demo', requireAuth, (req: AuthenticatedRequest, res: Response) => {
@@ -828,6 +1409,8 @@ async function startServer(): Promise<void> {
     const store = readStore();
     store.openingBalance = INITIAL_COMPANY_OPENING_BALANCE;
     store.transactions = INITIAL_SEED_TRANSACTIONS;
+    store.bills = [];
+    store.lockedMonths = [];
     store.salaries = store.accounts.map((acc) => ({
       id: `sal-${acc.id}`,
       employeeName: acc.name,
@@ -839,13 +1422,278 @@ async function startServer(): Promise<void> {
       createdAt: new Date().toISOString(),
       revisions: [],
     }));
+    appendAuditLog(store, actor, 'Ledger Reset', 'Cleared vouchers/bills and reset balances to ₹0.');
     writeStore(store);
 
     res.json({
       openingBalance: store.openingBalance,
       transactions: store.transactions,
       salaries: store.salaries,
+      bills: store.bills,
+      lockedMonths: store.lockedMonths,
+      auditLogs: store.auditLogs,
     });
+  });
+
+  // Smart AI Endpoints (Admin-only for ledger mutations, powered by Gemini API server-side)
+  app.post('/api/ai/command', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const actor = req.accountUser!;
+    if (actor.role !== 'admin') {
+      res.status(403).json({
+        error: 'Only Admins (Nitin, Ritika, or added Admins) can run Smart AI ledger commands.',
+      });
+      return;
+    }
+
+    const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim().slice(0, 4000) : '';
+    if (prompt.length < 3) {
+      res.status(400).json({ error: 'Describe the entry or change you want Smart AI to make.' });
+      return;
+    }
+
+    const mode = req.body?.mode === 'single_entry' ? 'single_entry' : 'command';
+    const autoApply = Boolean(req.body?.autoApply) && mode !== 'single_entry';
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const store = readStore();
+
+    try {
+      const interpreted = await interpretAccountingCommandWithAi({
+        prompt,
+        mode,
+        store: {
+          accounts: store.accounts,
+          openingBalance: store.openingBalance,
+          transactions: store.transactions,
+          salaries: store.salaries,
+          lockedMonths: store.lockedMonths,
+        },
+        actor,
+        todayIso,
+      });
+
+      if (autoApply && interpreted.actions.length > 0) {
+        const exec = applyAiActions(
+          {
+            accounts: store.accounts,
+            openingBalance: store.openingBalance,
+            transactions: store.transactions,
+            salaries: store.salaries,
+            lockedMonths: store.lockedMonths,
+          },
+          interpreted.actions,
+          actor,
+          todayIso,
+        );
+        store.accounts = exec.nextStore.accounts;
+        store.openingBalance = exec.nextStore.openingBalance;
+        store.transactions = exec.nextStore.transactions;
+        store.salaries = exec.nextStore.salaries;
+        appendAuditLog(
+          store,
+          actor,
+          'Smart AI Executed',
+          `${exec.applied.map((a) => a.summary).join(' | ')}`,
+        );
+        writeStore(store);
+
+        res.json({
+          ...interpreted,
+          autoApplied: true,
+          applied: exec.applied,
+          warnings: exec.warnings,
+          store: {
+            accounts: store.accounts,
+            openingBalance: store.openingBalance,
+            transactions: store.transactions,
+            salaries: store.salaries,
+            auditLogs: store.auditLogs,
+          },
+        });
+        return;
+      }
+
+      res.json({
+        ...interpreted,
+        autoApplied: false,
+      });
+    } catch (err) {
+      if (err instanceof GeminiApiHttpError) {
+        res.status(err.status).json({ error: err.message });
+        return;
+      }
+      res.status(500).json({ error: 'Unexpected error while running Smart AI.' });
+    }
+  });
+
+  app.post('/api/ai/apply', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const actor = req.accountUser!;
+    if (actor.role !== 'admin') {
+      res.status(403).json({ error: 'Only Admins can apply Smart AI ledger changes.' });
+      return;
+    }
+
+    const actions = Array.isArray(req.body?.actions) ? (req.body.actions as AiAction[]) : null;
+    if (!actions || actions.length === 0) {
+      res.status(400).json({ error: 'Provide at least one AI action to apply.' });
+      return;
+    }
+
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const store = readStore();
+    const exec = applyAiActions(
+      {
+        accounts: store.accounts,
+        openingBalance: store.openingBalance,
+        transactions: store.transactions,
+        salaries: store.salaries,
+        lockedMonths: store.lockedMonths,
+      },
+      actions,
+      actor,
+      todayIso,
+    );
+
+    store.accounts = exec.nextStore.accounts;
+    store.openingBalance = exec.nextStore.openingBalance;
+    store.transactions = exec.nextStore.transactions;
+    store.salaries = exec.nextStore.salaries;
+    appendAuditLog(
+      store,
+      actor,
+      'Smart AI Applied',
+      `Applied ${exec.applied.length} action(s): ${exec.applied.slice(0, 3).map((a) => a.summary).join(' | ')}`,
+    );
+    writeStore(store);
+
+    res.json({
+      applied: exec.applied,
+      warnings: exec.warnings,
+      store: {
+        accounts: store.accounts,
+        openingBalance: store.openingBalance,
+        transactions: store.transactions,
+        salaries: store.salaries,
+        auditLogs: store.auditLogs,
+      },
+    });
+  });
+
+  app.post('/api/ai/excel', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const actor = req.accountUser!;
+    if (actor.role !== 'admin') {
+      res.status(403).json({ error: 'Only Admins can use Smart AI to analyze and import Excel sheets.' });
+      return;
+    }
+
+    const fileName = typeof req.body?.fileName === 'string' ? req.body.fileName.trim() : 'spreadsheet.xlsx';
+    const headers = Array.isArray(req.body?.headers)
+      ? req.body.headers.map((h: unknown) => String(h))
+      : [];
+    const rawRows = Array.isArray(req.body?.rows)
+      ? (req.body.rows as Record<string, unknown>[])
+      : [];
+
+    if (headers.length === 0 || rawRows.length === 0) {
+      res.status(400).json({ error: 'Spreadsheet headers and rows are required for AI analysis.' });
+      return;
+    }
+
+    const autoApply = Boolean(req.body?.autoApply);
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const store = readStore();
+
+    try {
+      const interpreted = await interpretExcelRowsWithAi({
+        fileName,
+        headers,
+        rawRows,
+        store: {
+          accounts: store.accounts,
+          openingBalance: store.openingBalance,
+          transactions: store.transactions,
+          salaries: store.salaries,
+          lockedMonths: store.lockedMonths,
+        },
+        actor,
+        todayIso,
+      });
+
+      if (autoApply && (interpreted.newAccounts.length > 0 || interpreted.rows.length > 0)) {
+        const actions: AiAction[] = [
+          ...interpreted.newAccounts.map((acc) => ({
+            kind: 'create_account' as const,
+            name: acc.name,
+            designation: acc.designation,
+            role: acc.role,
+            initialSalary: 0,
+          })),
+          ...interpreted.rows.map((row) => ({
+            kind: 'create_transaction' as const,
+            date: row.date,
+            accountName: row.accountName,
+            type: row.type,
+            category: row.category,
+            payee: row.payee,
+            amount: row.amount,
+            paymentMode: row.paymentMode,
+            description: row.description,
+            isAdjustment: row.isAdjustment,
+          })),
+        ];
+
+        const exec = applyAiActions(
+          {
+            accounts: store.accounts,
+            openingBalance: store.openingBalance,
+            transactions: store.transactions,
+            salaries: store.salaries,
+            lockedMonths: store.lockedMonths,
+          },
+          actions,
+          actor,
+          todayIso,
+        );
+
+        store.accounts = exec.nextStore.accounts;
+        store.openingBalance = exec.nextStore.openingBalance;
+        store.transactions = exec.nextStore.transactions;
+        store.salaries = exec.nextStore.salaries;
+        appendAuditLog(
+          store,
+          actor,
+          'AI Excel Import',
+          `Imported "${fileName}": ${exec.applied.length} accounting update(s) applied.`,
+          fileName,
+        );
+        writeStore(store);
+
+        res.json({
+          ...interpreted,
+          autoApplied: true,
+          applied: exec.applied,
+          warnings: exec.warnings,
+          store: {
+            accounts: store.accounts,
+            openingBalance: store.openingBalance,
+            transactions: store.transactions,
+            salaries: store.salaries,
+            auditLogs: store.auditLogs,
+          },
+        });
+        return;
+      }
+
+      res.json({
+        ...interpreted,
+        autoApplied: false,
+      });
+    } catch (err) {
+      if (err instanceof GeminiApiHttpError) {
+        res.status(err.status).json({ error: err.message });
+        return;
+      }
+      res.status(500).json({ error: 'Unexpected error while analyzing Excel sheet with Smart AI.' });
+    }
   });
 
   const isProd = process.env.NODE_ENV === 'production';

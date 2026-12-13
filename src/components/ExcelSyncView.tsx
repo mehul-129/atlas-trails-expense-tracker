@@ -1,5 +1,6 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Download, FileSpreadsheet, Upload } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Download, FileSpreadsheet, Sparkles, Upload } from 'lucide-react';
+import type { AiAction, AtlasStoreSnapshot } from '../lib/aiActions.ts';
 import {
   downloadSampleExcelTemplate,
   exportAllDataToExcel,
@@ -15,9 +16,29 @@ import type {
   AccountLedgerSummary,
   ExcelColumnMapping,
   ExcelTargetField,
+  LedgerEntryType,
   LedgerTransaction,
+  PaymentMode,
   SalaryRecord,
 } from '../lib/types.ts';
+
+interface AiExcelPreview {
+  sheetSummary: string;
+  newAccounts: Array<{ name: string; designation: string; role: 'admin' | 'member' }>;
+  rows: Array<{
+    rowNumber: number;
+    date: string;
+    accountName: string;
+    type: LedgerEntryType;
+    paymentMode: PaymentMode;
+    payee: string;
+    category: string;
+    amount: number;
+    description: string;
+    isAdjustment: boolean;
+  }>;
+  skippedRows: Array<{ rowNumber: number; reason: string }>;
+}
 
 interface ExcelSyncViewProps {
   accounts: AccountHolder[];
@@ -27,6 +48,7 @@ interface ExcelSyncViewProps {
   salaries: SalaryRecord[];
   token: string;
   onImported: (imported: LedgerTransaction[]) => void;
+  onStoreUpdated: (nextStore: AtlasStoreSnapshot) => void;
 }
 
 const MAPPING_FIELDS: { key: ExcelTargetField; label: string; hint: string }[] = [
@@ -48,6 +70,7 @@ export function ExcelSyncView({
   salaries,
   token,
   onImported,
+  onStoreUpdated,
 }: ExcelSyncViewProps) {
   const isAdmin = currentUser.role === 'admin';
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -66,6 +89,9 @@ export function ExcelSyncView({
     remarks: '',
   });
   const [importing, setImporting] = useState(false);
+  const [aiAnalyzing, setAiAnalyzing] = useState(false);
+  const [aiApplying, setAiApplying] = useState(false);
+  const [aiPreview, setAiPreview] = useState<AiExcelPreview | null>(null);
   const [statusMessage, setStatusMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(
     null,
   );
@@ -102,6 +128,7 @@ export function ExcelSyncView({
       setHeaders(parsed.headers);
       setRawRows(parsed.rows);
       setMapping(guessColumnMapping(parsed.headers));
+      setAiPreview(null);
     } catch {
       setStatusMessage({
         type: 'err',
@@ -109,6 +136,121 @@ export function ExcelSyncView({
       });
     } finally {
       e.target.value = '';
+    }
+  }
+
+  async function handleSmartAiExcel(autoApply: boolean) {
+    if (rawRows.length === 0) return;
+    setStatusMessage(null);
+    setAiAnalyzing(true);
+    try {
+      const res = await fetch('/api/ai/excel', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+          'X-Atlas-Account': token,
+        },
+        body: JSON.stringify({
+          fileName,
+          headers,
+          rows: rawRows,
+          autoApply,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setStatusMessage({ type: 'err', text: data.error ?? 'Smart AI could not analyze this file.' });
+        return;
+      }
+
+      if (data.autoApplied && data.store) {
+        onStoreUpdated(data.store);
+        setFileName('');
+        setHeaders([]);
+        setRawRows([]);
+        setAiPreview(null);
+        setStatusMessage({
+          type: 'ok',
+          text: `${data.sheetSummary} Applied ${Array.isArray(data.applied) ? data.applied.length : data.rows?.length ?? 0} updates automatically.`,
+        });
+        return;
+      }
+
+      setAiPreview({
+        sheetSummary: data.sheetSummary ?? `Analyzed ${rawRows.length} rows.`,
+        newAccounts: Array.isArray(data.newAccounts) ? data.newAccounts : [],
+        rows: Array.isArray(data.rows) ? data.rows : [],
+        skippedRows: Array.isArray(data.skippedRows) ? data.skippedRows : [],
+      });
+      setStatusMessage({
+        type: 'ok',
+        text: `Smart AI understood "${fileName}". Review the interpreted rows below or apply them all.`,
+      });
+    } catch {
+      setStatusMessage({ type: 'err', text: 'Network error while analyzing file with Smart AI.' });
+    } finally {
+      setAiAnalyzing(false);
+    }
+  }
+
+  async function handleApplyAiPreview() {
+    if (!aiPreview) return;
+    setStatusMessage(null);
+    setAiApplying(true);
+    try {
+      const actions: AiAction[] = [
+        ...aiPreview.newAccounts.map((acc) => ({
+          kind: 'create_account' as const,
+          name: acc.name,
+          designation: acc.designation,
+          role: acc.role,
+          initialSalary: 0,
+        })),
+        ...aiPreview.rows.map((row) => ({
+          kind: 'create_transaction' as const,
+          date: row.date,
+          accountName: row.accountName,
+          type: row.type,
+          category: row.category,
+          payee: row.payee,
+          amount: row.amount,
+          paymentMode: row.paymentMode,
+          description: row.description,
+          isAdjustment: row.isAdjustment,
+        })),
+      ];
+
+      const res = await fetch('/api/ai/apply', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+          'X-Atlas-Account': token,
+        },
+        body: JSON.stringify({ actions }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setStatusMessage({ type: 'err', text: data.error ?? 'Could not apply Smart AI changes.' });
+        return;
+      }
+      if (data.store) {
+        onStoreUpdated(data.store);
+      }
+      const appliedCount = Array.isArray(data.applied) ? data.applied.length : actions.length;
+      setFileName('');
+      setHeaders([]);
+      setRawRows([]);
+      setAiPreview(null);
+      setStatusMessage({
+        type: 'ok',
+        text: `Smart AI applied ${appliedCount} accounting updates across accounts, ledgers, charts, and payment modes.`,
+      });
+    } catch {
+      setStatusMessage({ type: 'err', text: 'Network error while applying Smart AI sheet updates.' });
+    } finally {
+      setAiApplying(false);
     }
   }
 
@@ -224,6 +366,29 @@ export function ExcelSyncView({
                 <Download className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Download Sample Excel Template</span>
               </button>
+
+              {isAdmin && rawRows.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    disabled={aiAnalyzing}
+                    onClick={() => handleSmartAiExcel(false)}
+                    className="h-9 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-xs font-semibold text-white whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>{aiAnalyzing ? 'Smart AI Reading...' : 'Smart AI Analyze Sheet'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={aiAnalyzing}
+                    onClick={() => handleSmartAiExcel(true)}
+                    className="h-9 px-4 rounded-lg border border-emerald-600 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-60 text-xs font-semibold text-emerald-800 whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>{aiAnalyzing ? 'Working...' : 'AI Understand & Apply Automatically'}</span>
+                  </button>
+                </>
+              )}
             </div>
           </div>
 
@@ -266,8 +431,88 @@ export function ExcelSyncView({
         </div>
       </section>
 
+      {/* Smart AI Sheet Interpretation Preview */}
+      {aiPreview && (
+        <section
+          aria-label="Smart AI Excel interpretation preview"
+          className="bg-white border border-emerald-200 rounded-xl p-5 sm:p-6 space-y-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="font-display text-base font-bold text-slate-900 flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-emerald-600" aria-hidden="true" />
+                <span>Smart AI Interpretation · {fileName}</span>
+              </h3>
+              <p className="text-xs text-slate-600 mt-0.5">{aiPreview.sheetSummary}</p>
+            </div>
+
+            <button
+              type="button"
+              disabled={aiApplying || (aiPreview.rows.length === 0 && aiPreview.newAccounts.length === 0)}
+              onClick={handleApplyAiPreview}
+              className="h-10 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-xs font-semibold text-white whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
+              <span>
+                {aiApplying
+                  ? 'Applying AI Updates...'
+                  : `Apply AI Changes (${aiPreview.rows.length} entries${aiPreview.newAccounts.length > 0 ? ` + ${aiPreview.newAccounts.length} accounts` : ''})`}
+              </span>
+            </button>
+          </div>
+
+          {aiPreview.newAccounts.length > 0 && (
+            <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-900">
+              <strong>New company accounts detected:</strong>{' '}
+              {aiPreview.newAccounts.map((a) => `${a.name} (${a.designation})`).join(', ')} — will be created automatically on apply.
+            </div>
+          )}
+
+          <div className="overflow-x-auto border border-slate-200 rounded-xl">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                  <th className="py-2.5 px-3">Row</th>
+                  <th className="py-2.5 px-3">Date</th>
+                  <th className="py-2.5 px-3">Account</th>
+                  <th className="py-2.5 px-3">Type</th>
+                  <th className="py-2.5 px-3">Mode</th>
+                  <th className="py-2.5 px-3">Payee &amp; Category</th>
+                  <th className="py-2.5 px-3 text-right">Amount</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-xs">
+                {aiPreview.rows.map((r) => (
+                  <tr key={r.rowNumber}>
+                    <td className="py-2.5 px-3 font-mono tabular-nums text-slate-500">#{r.rowNumber}</td>
+                    <td className="py-2.5 px-3 font-mono tabular-nums text-slate-700">{r.date}</td>
+                    <td className="py-2.5 px-3 font-semibold text-slate-900">{r.accountName}</td>
+                    <td className="py-2.5 px-3 text-slate-700 uppercase">{r.type}</td>
+                    <td className="py-2.5 px-3 text-slate-700">{r.paymentMode}</td>
+                    <td className="py-2.5 px-3 text-slate-700">
+                      <span className="font-medium text-slate-900">{r.payee}</span> · {r.category}
+                      <span className="block text-[11px] text-slate-500">{r.description}</span>
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums font-bold text-slate-900">
+                      {formatINR(r.amount)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          {aiPreview.skippedRows.length > 0 && (
+            <p className="text-xs text-slate-500">
+              Skipped {aiPreview.skippedRows.length} summary/blank row(s):{' '}
+              {aiPreview.skippedRows.map((s) => `#${s.rowNumber} (${s.reason})`).join('; ')}
+            </p>
+          )}
+        </section>
+      )}
+
       {/* Smart Column Mapping & Validation Preview */}
-      {rawRows.length > 0 && (
+      {rawRows.length > 0 && !aiPreview && (
         <section
           aria-label="Smart column mapping and row preview"
           className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-5"

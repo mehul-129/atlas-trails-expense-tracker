@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { X } from 'lucide-react';
+import { Sparkles, X } from 'lucide-react';
 import {
   EXPENSE_CATEGORIES,
   PAYMENT_MODES,
@@ -54,8 +54,69 @@ export function EntryModal({
   const [amount, setAmount] = useState('');
   const [paymentMode, setPaymentMode] = useState<PaymentMode>('UPI');
   const [description, setDescription] = useState('');
+  const [aiNote, setAiNote] = useState('');
+  const [aiFilling, setAiFilling] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  async function handleAiQuickFill() {
+    setError(null);
+    if (aiNote.trim().length < 3) {
+      setError('Type a short note or receipt line for Smart AI to fill the form.');
+      return;
+    }
+    setAiFilling(true);
+    try {
+      const res = await fetch('/api/ai/command', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+          'X-Atlas-Account': token,
+        },
+        body: JSON.stringify({
+          prompt: aiNote.trim(),
+          autoApply: false,
+          mode: 'single_entry',
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error ?? 'Smart AI could not parse this entry.');
+        return;
+      }
+      const txAction = Array.isArray(data.actions)
+        ? data.actions.find((a: { kind?: string }) => a.kind === 'create_transaction')
+        : null;
+      if (!txAction) {
+        setError('Smart AI could not detect a transaction in that note. Try including amount and payee.');
+        return;
+      }
+      if (txAction.date) setDate(String(txAction.date));
+      if (txAction.type && ['taken', 'given', 'expense', 'revenue'].includes(txAction.type)) {
+        setType(txAction.type);
+      }
+      if (txAction.accountName) {
+        const matched = accounts.find(
+          (a) =>
+            a.name.toLowerCase() === String(txAction.accountName).toLowerCase() ||
+            a.id.toLowerCase() === String(txAction.accountName).toLowerCase(),
+        );
+        if (matched) setAccountId(matched.id);
+      }
+      if (txAction.amount) setAmount(String(txAction.amount));
+      if (txAction.category) setCategory(String(txAction.category));
+      if (txAction.paymentMode && PAYMENT_MODES.includes(txAction.paymentMode)) {
+        setPaymentMode(txAction.paymentMode);
+      }
+      if (txAction.payee) setPayee(String(txAction.payee));
+      if (txAction.description) setDescription(String(txAction.description));
+    } catch {
+      setError('Network error while running Smart AI quick fill.');
+    } finally {
+      setAiFilling(false);
+    }
+  }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -143,13 +204,40 @@ export function EntryModal({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-6 space-y-4" noValidate>
+        <form onSubmit={handleSubmit} className="p-6 space-y-4 max-h-[85vh] overflow-y-auto" noValidate>
           {error && (
             <div
               role="alert"
               className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700 font-medium"
             >
               {error}
+            </div>
+          )}
+
+          {!isAdjustmentMode && (
+            <div className="p-3 rounded-lg border border-slate-200 bg-slate-50 space-y-2">
+              <label htmlFor="entry-ai-note" className="block text-[11px] font-semibold text-slate-700">
+                Smart AI Quick Fill (Optional)
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  id="entry-ai-note"
+                  type="text"
+                  value={aiNote}
+                  onChange={(e) => setAiNote(e.target.value)}
+                  placeholder="e.g. Amit paid 3200 cash to Solang Cab for Spiti pickup"
+                  className="flex-1 h-9 px-3 rounded-lg border border-slate-300 bg-white text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                />
+                <button
+                  type="button"
+                  disabled={aiFilling}
+                  onClick={handleAiQuickFill}
+                  className="h-9 px-3 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-xs font-semibold text-white whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
+                  <span>{aiFilling ? 'Filling...' : 'AI Fill'}</span>
+                </button>
+              </div>
             </div>
           )}
 

@@ -10,21 +10,52 @@ export const PAYMENT_MODES: PaymentMode[] = [
 ];
 
 export const EXPENSE_CATEGORIES = [
-  'Travel & Fleet',
-  'Stay & Hotels',
+  'Travel & Transport',
+  'Hotel & Stay',
+  'Vendor / Guide Payments',
   'Food & Catering',
-  'Vendor Payment',
   'Permits & Tickets',
   'Marketing',
+  'Office & Admin',
+  'Salaries & Wages',
+  'Travel & Fleet',
+  'Stay & Hotels',
+  'Vendor Payment',
   'Office & Misc.',
 ] as const;
 
+export type FinancialYearId = 'FY2026-27' | 'FY2025-26' | 'ALL';
+
+export type ChartAccountGroup = 'Asset' | 'Liability' | 'Income' | 'Expense';
+
+export interface ChartAccount {
+  id: string;
+  code: string;
+  name: string;
+  group: ChartAccountGroup;
+  subGroup: string;
+  normalBalance: 'Dr' | 'Cr';
+  linkedMemberId?: string;
+}
+
+export type VoucherType = 'Payment' | 'Receipt' | 'Journal' | 'Contra';
+
+export interface VoucherLine {
+  coaId: string;
+  coaName: string;
+  debit: number;
+  credit: number;
+}
+
+export type GstRate = 0 | 5 | 12 | 18;
+export type GstMode = 'cgst_sgst' | 'igst';
+
 /**
  * Transaction kinds across the company accounting system:
- * - 'taken': Money taken by member from company -> increases member payable to company, reduces company cash balance
- * - 'given': Money given/returned or spent by member for company -> reduces member payable (or creates receivable from company)
- * - 'expense': Direct company expense paid from company account
- * - 'revenue': Company revenue / client trip booking inflow -> increases company cash & revenue
+ * - 'taken': Money taken by member from company -> increases member receivable (Dr Member, Cr Bank/Cash)
+ * - 'given': Money given/returned or spent by member for company -> credits member (Dr Expense/Bank, Cr Member)
+ * - 'expense': Direct company expense paid from company account (Dr Expense + ITC, Cr Bank/Cash)
+ * - 'revenue': Company revenue / client trip booking inflow (Dr Bank/Cash, Cr Income + Output GST)
  */
 export type LedgerEntryType = 'taken' | 'given' | 'expense' | 'revenue';
 
@@ -41,28 +72,80 @@ export interface LedgerTransaction {
   id: string;
   date: string; // YYYY-MM-DD
   type: LedgerEntryType;
-  accountId: string; // 'nitin' | 'rahul' | 'ritika' | 'amit'
+  accountId: string;
   accountName: string;
   category: string;
-  payee: string; // Vendor / Payee / Source ("Where spent" or "Who paid")
-  description: string; // Remarks / Notes
-  amount: number; // positive INR
+  payee: string; // Party / Vendor / Source
+  description: string; // Narration / Remarks
+  amount: number; // Total Invoice Value (positive INR)
   paymentMode: PaymentMode;
   isAdjustment?: boolean;
   createdAt: string;
   createdBy: string;
+  // Double-entry Voucher fields
+  voucherNumber?: string; // e.g. AT/26-27/PMT-001
+  voucherType?: VoucherType;
+  coaId?: string;
+  coaName?: string;
+  contraDirection?: 'bank_to_cash' | 'cash_to_bank';
+  lines?: VoucherLine[];
+  // GST, TDS & Invoice fields
+  gstRate?: GstRate;
+  gstMode?: GstMode;
+  baseAmount?: number;
+  gstAmount?: number;
+  cgstAmount?: number;
+  sgstAmount?: number;
+  igstAmount?: number;
+  tdsRate?: number;
+  tdsAmount?: number;
+  invoiceNumber?: string;
+  partyGstin?: string;
+  billAttachmentName?: string;
+  billAttachmentDataUrl?: string;
+  // Bank Reconciliation (BRS)
+  reconciled?: boolean;
+  reconciledDate?: string;
+}
+
+export type BillSettlementStatus = 'Paid' | 'Partially Paid' | 'Overdue' | 'Unpaid';
+
+export interface BillRecord {
+  id: string;
+  kind: 'vendor_bill' | 'client_invoice';
+  date: string; // YYYY-MM-DD
+  dueDate: string; // YYYY-MM-DD
+  partyName: string;
+  partyGstin?: string;
+  invoiceNumber: string;
+  category: string;
+  baseAmount: number;
+  gstRate: GstRate;
+  gstAmount: number;
+  totalAmount: number;
+  paidAmount: number;
+  status: BillSettlementStatus;
+  notes?: string;
+  attachmentName?: string;
+  attachmentDataUrl?: string;
+  createdAt: string;
+  createdBy: string;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  timestamp: string;
+  actorId: string;
+  actorName: string;
+  action: string;
+  details: string;
+  reference?: string;
 }
 
 export interface AccountLedgerSummary {
   account: AccountHolder;
   moneyTakenFromCompany: number;
   moneyGivenOrSpentForCompany: number;
-  /**
-   * netPosition = moneyTakenFromCompany - moneyGivenOrSpentForCompany
-   * > 0 => Member owes money to company
-   * < 0 => Company owes money to member (receivable from company)
-   * = 0 => Settled
-   */
   netAmount: number;
   status: 'owes_company' | 'receivable_from_company' | 'settled';
   statusLabel: string;
@@ -77,6 +160,8 @@ export interface CompanyCashSummary {
   totalReceivableFromMembers: number;
   totalPayableToMembers: number;
   netMemberPosition: number;
+  bankBookBalance?: number;
+  cashInHandBalance?: number;
 }
 
 export interface PeriodSummaryPoint {
@@ -96,10 +181,10 @@ export interface PeriodMetrics {
 export interface SalaryRevision {
   id: string;
   direction: 'increment' | 'decrement';
-  deltaAmount: number; // signed (+5000 or -2000)
+  deltaAmount: number;
   previousSalary: number;
   newSalary: number;
-  effectiveDate: string; // YYYY-MM-DD
+  effectiveDate: string;
   reason: string;
   createdAt: string;
   createdBy: string;
@@ -109,7 +194,7 @@ export interface SalaryRecord {
   id: string;
   employeeName: string;
   roleTitle: string;
-  linkedAccountId?: string; // 'nitin' | 'rahul' | 'ritika' | 'amit' if one of the 4 holders
+  linkedAccountId?: string;
   initialSalary: number;
   currentSalary: number;
   isLocked: boolean;
@@ -152,4 +237,66 @@ export interface MappedImportRow {
     amount: number;
     description: string;
   };
+}
+
+export interface TrialBalanceRow {
+  coaId: string;
+  code: string;
+  name: string;
+  group: ChartAccountGroup;
+  subGroup: string;
+  openingDebit: number;
+  openingCredit: number;
+  periodDebit: number;
+  periodCredit: number;
+  closingDebit: number;
+  closingCredit: number;
+}
+
+export interface ProfitAndLossReport {
+  directIncome: Array<{ name: string; amount: number }>;
+  indirectIncome: Array<{ name: string; amount: number }>;
+  totalIncome: number;
+  directCosts: Array<{ name: string; amount: number }>;
+  totalDirectCosts: number;
+  grossProfit: number;
+  indirectExpenses: Array<{ name: string; amount: number }>;
+  totalIndirectExpenses: number;
+  netProfit: number;
+}
+
+export interface BalanceSheetReport {
+  assets: Array<{ name: string; subGroup: string; amount: number }>;
+  totalAssets: number;
+  liabilities: Array<{ name: string; subGroup: string; amount: number }>;
+  capitalAndEarnings: Array<{ name: string; amount: number }>;
+  totalLiabilitiesAndEquity: number;
+  isBalanced: boolean;
+}
+
+export interface CashBankBookRow {
+  id: string;
+  date: string;
+  voucherNumber: string;
+  voucherType: VoucherType;
+  particulars: string;
+  counterAccount: string;
+  mode: PaymentMode;
+  debit: number; // Receipt / Inflow
+  credit: number; // Payment / Outflow
+  runningBalance: number;
+  reconciled: boolean;
+}
+
+export interface GstSummaryReport {
+  outputTaxTotal: number;
+  outputCgst: number;
+  outputSgst: number;
+  outputIgst: number;
+  inputItcTotal: number;
+  inputCgst: number;
+  inputSgst: number;
+  inputIgst: number;
+  netGstPayable: number; // Output - ITC (>0 payable, <0 excess ITC credit)
+  tdsTotal: number;
 }

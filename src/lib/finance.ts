@@ -1,3 +1,4 @@
+import { computeCashAndBankBook } from './accountingEngine.ts';
 import {
   PAYMENT_MODES,
   type AccountHolder,
@@ -13,6 +14,19 @@ import {
   type PeriodSummaryPoint,
   type SalaryRecord,
 } from './types.ts';
+
+function isNonMemberJournalOrContra(tx: LedgerTransaction): boolean {
+  if (tx.voucherType === 'Contra') return true;
+  if (
+    tx.voucherType === 'Journal' &&
+    Array.isArray(tx.lines) &&
+    tx.lines.length > 0 &&
+    !tx.lines.some((l) => l.coaId.startsWith('coa-member-'))
+  ) {
+    return true;
+  }
+  return false;
+}
 
 /**
  * Formats numbers using Indian numbering commas (lakhs/crores) in INR.
@@ -42,7 +56,7 @@ export function createEmptyPaymentModeMap(): Record<PaymentMode, number> {
 }
 
 /**
- * Computes Receivables & Payables summary for each of the 4 fixed accounts:
+ * Computes Receivables & Payables summary for each account holder:
  * - Money Taken from Company
  * - Money Given / Spent for Company
  * - Net Balance Status:
@@ -63,6 +77,7 @@ export function computeAccountLedgerSummaries(
   }
 
   for (const tx of transactions) {
+    if (isNonMemberJournalOrContra(tx)) continue;
     const entry = map.get(tx.accountId);
     if (!entry) continue;
     if (tx.type === 'taken') {
@@ -129,6 +144,11 @@ export function computeCompanyCashSummary(
   let directCompanyExpenses = 0;
 
   for (const tx of transactions) {
+    if (tx.voucherType === 'Contra') continue;
+    if (tx.voucherType === 'Journal' && Array.isArray(tx.lines) && tx.lines.length > 0) {
+      // Custom multi-line JVs reflect expenses/revenue via Trial Balance; only member-linked adjustments affect member totals
+      continue;
+    }
     if (tx.type === 'revenue') {
       totalRevenueInflow += tx.amount;
     } else if (tx.type === 'taken') {
@@ -154,6 +174,9 @@ export function computeCompanyCashSummary(
     }
   }
 
+  const bankBook = computeCashAndBankBook('bank', accounts, openingBalance, transactions);
+  const cashBook = computeCashAndBankBook('cash', accounts, openingBalance, transactions);
+
   const totalMoneyAvailableInCompany =
     Math.round(
       (openingBalance + totalRevenueInflow - totalTaken - directCompanyExpenses - monthlyPayroll) *
@@ -169,6 +192,8 @@ export function computeCompanyCashSummary(
     totalPayableToMembers: Math.round(totalPayableToMembers * 100) / 100,
     netMemberPosition:
       Math.round((totalReceivableFromMembers - totalPayableToMembers) * 100) / 100,
+    bankBookBalance: bankBook.closingBookBalance,
+    cashInHandBalance: cashBook.closingBookBalance,
   };
 }
 
@@ -217,6 +242,7 @@ export function computePeriodMetrics(
     let totalCost = 0;
 
     for (const tx of transactions) {
+      if (isNonMemberJournalOrContra(tx)) continue;
       if (getMonthKey(tx.date) !== refMonth) continue;
       const day = Number(tx.date.slice(8, 10));
       const bucket = buckets.find((b) => day >= b.minDay && day <= b.maxDay) ?? buckets[3];
@@ -262,6 +288,7 @@ export function computePeriodMetrics(
   let totalCost = 0;
 
   for (const tx of transactions) {
+    if (isNonMemberJournalOrContra(tx)) continue;
     if (tx.date < start || tx.date > end) continue;
     const ym = getMonthKey(tx.date);
     const bucket = monthBuckets.find((b) => b.ym === ym);
@@ -292,6 +319,7 @@ export function computePeriodMetrics(
 export function computePaymentModeSpend(transactions: LedgerTransaction[]): Record<PaymentMode, number> {
   const totals = createEmptyPaymentModeMap();
   for (const tx of transactions) {
+    if (isNonMemberJournalOrContra(tx)) continue;
     if (tx.type === 'given' || tx.type === 'expense') {
       totals[tx.paymentMode] = (totals[tx.paymentMode] ?? 0) + tx.amount;
     }
