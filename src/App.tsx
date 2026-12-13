@@ -292,35 +292,43 @@ export default function App() {
               >
                 {accounts.map((acc) => (
                   <option key={acc.id} value={acc.id}>
-                    {acc.name}
+                    {acc.name} ({acc.role === 'admin' ? 'Admin' : 'View'})
                   </option>
                 ))}
               </select>
 
-              <button
-                type="button"
-                onClick={() =>
-                  setEntryModalState({
-                    open: true,
-                    accountId: currentUser.id,
-                    type: 'given',
-                    isAdjustmentMode: false,
-                  })
-                }
-                className="h-9 px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-xs font-semibold text-white whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Record Entry</span>
-              </button>
+              {currentUser.role === 'admin' ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setEntryModalState({
+                        open: true,
+                        accountId: currentUser.id,
+                        type: 'given',
+                        isAdjustmentMode: false,
+                      })
+                    }
+                    className="h-9 px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-xs font-semibold text-white whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Record Entry</span>
+                  </button>
 
-              <button
-                type="button"
-                onClick={() => setActiveTab('excel')}
-                className="hidden sm:inline-flex h-9 px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 whitespace-nowrap items-center gap-1.5 cursor-pointer"
-              >
-                <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Upload Excel</span>
-              </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('excel')}
+                    className="hidden sm:inline-flex h-9 px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 whitespace-nowrap items-center gap-1.5 cursor-pointer"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Upload Excel</span>
+                  </button>
+                </>
+              ) : (
+                <span className="text-xs font-medium text-slate-500 whitespace-nowrap px-2">
+                  View-Only · Admin: Nitin &amp; Ritika
+                </span>
+              )}
 
               <button
                 type="button"
@@ -437,6 +445,7 @@ export default function App() {
               {activeTab === 'modes' && (
                 <PaymentModesView
                   transactions={transactions}
+                  currentUser={currentUser}
                   onOpenNewExpense={() =>
                     setEntryModalState({
                       open: true,
@@ -465,6 +474,7 @@ export default function App() {
               {activeTab === 'excel' && (
                 <ExcelSyncView
                   accounts={accounts}
+                  currentUser={currentUser}
                   transactions={transactions}
                   accountSummaries={accountSummaries}
                   salaries={salaries}

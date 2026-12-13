@@ -3,12 +3,14 @@ import { Banknote, CreditCard, Landmark, Plus, Smartphone } from 'lucide-react';
 import { computePaymentModeSpend, formatINR } from '../lib/finance.ts';
 import {
   PAYMENT_MODES,
+  type AccountHolder,
   type LedgerTransaction,
   type PaymentMode,
 } from '../lib/types.ts';
 
 interface PaymentModesViewProps {
   transactions: LedgerTransaction[];
+  currentUser: AccountHolder;
   onOpenNewExpense: () => void;
 }
 
@@ -21,8 +23,10 @@ const MODE_ICONS: Record<PaymentMode, React.ComponentType<{ className?: string }
 
 export function PaymentModesView({
   transactions,
+  currentUser,
   onOpenNewExpense,
 }: PaymentModesViewProps) {
+  const isAdmin = currentUser.role === 'admin';
   const [selectedMode, setSelectedMode] = useState<'ALL' | PaymentMode>('ALL');
 
   const expenseTransactions = useMemo(
@@ -76,14 +80,16 @@ export function PaymentModesView({
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={onOpenNewExpense}
-          className="h-9 px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-xs font-semibold text-white whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer"
-        >
-          <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-          <span>Log Mode Expense</span>
-        </button>
+        {isAdmin && (
+          <button
+            type="button"
+            onClick={onOpenNewExpense}
+            className="h-9 px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-xs font-semibold text-white whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Log Mode Expense</span>
+          </button>
+        )}
       </div>
 
       {/* Mode-Wise Summary Cards */}

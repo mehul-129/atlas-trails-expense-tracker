@@ -177,7 +177,7 @@ export function SecurityModal({
             </>
           ) : (
             <p className="text-xs text-slate-600">
-              Switch active account to <strong>Nitin (Admin)</strong> in the sidebar to edit the company opening cash balance or reset the ledger.
+              Switch active account to <strong>Nitin (Admin)</strong> or <strong>Ritika (Admin)</strong> in the sidebar to edit the company opening cash balance or reset the ledger.
             </p>
           )}
         </div>

@@ -26,8 +26,8 @@ export const FIXED_ACCOUNT_HOLDERS: AccountHolder[] = [
     name: 'Ritika',
     username: 'ritika',
     email: 'ritika@atlastrails.in',
-    role: 'member',
-    designation: 'Stays & Guest Experience',
+    role: 'admin',
+    designation: 'Stays & Finance Admin',
   },
   {
     id: 'amit',

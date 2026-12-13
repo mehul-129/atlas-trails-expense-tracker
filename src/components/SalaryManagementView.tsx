@@ -264,7 +264,7 @@ export function SalaryManagementView({
         </section>
       ) : (
         <div className="bg-slate-100 border border-slate-200 rounded-xl p-4 text-xs text-slate-600">
-          Read-only payroll view: Only Admin (Nitin) can register initial salaries or log formal +/- revisions.
+          Read-only payroll view: Only Admins (Nitin and Ritika) can register initial salaries or log formal +/- revisions.
         </div>
       )}
 

@@ -236,3 +236,10 @@ test('computeCurrentSalary applies increments and decrements accurately', () => 
   );
   assert.equal(computeCurrentSalary(0, [{ deltaAmount: 10000 }]), 10000);
 });
+
+test('FIXED_ACCOUNT_HOLDERS grants Admin role exclusively to Nitin and Ritika', () => {
+  const admins = FIXED_ACCOUNT_HOLDERS.filter((a) => a.role === 'admin').map((a) => a.id);
+  const members = FIXED_ACCOUNT_HOLDERS.filter((a) => a.role === 'member').map((a) => a.id);
+  assert.deepEqual(admins, ['nitin', 'ritika']);
+  assert.deepEqual(members, ['rahul', 'amit']);
+});

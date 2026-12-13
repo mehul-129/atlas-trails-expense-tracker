@@ -21,6 +21,7 @@ import type {
 
 interface ExcelSyncViewProps {
   accounts: AccountHolder[];
+  currentUser: AccountHolder;
   transactions: LedgerTransaction[];
   accountSummaries: AccountLedgerSummary[];
   salaries: SalaryRecord[];
@@ -41,12 +42,14 @@ const MAPPING_FIELDS: { key: ExcelTargetField; label: string; hint: string }[] =
 
 export function ExcelSyncView({
   accounts,
+  currentUser,
   transactions,
   accountSummaries,
   salaries,
   token,
   onImported,
 }: ExcelSyncViewProps) {
+  const isAdmin = currentUser.role === 'admin';
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [fileName, setFileName] = useState<string>('');
@@ -192,19 +195,23 @@ export function ExcelSyncView({
 
           <div className="border-2 border-dashed border-slate-300 rounded-xl p-6 text-center bg-slate-50/60 space-y-3">
             <p className="text-xs text-slate-600">
-              {fileName
-                ? `Loaded "${fileName}" (${rawRows.length} rows detected)`
-                : 'Choose an Excel or CSV file from your computer to map columns and preview rows.'}
+              {!isAdmin
+                ? 'View-only mode: Only Admins (Nitin and Ritika) can upload and import spreadsheets.'
+                : fileName
+                  ? `Loaded "${fileName}" (${rawRows.length} rows detected)`
+                  : 'Choose an Excel or CSV file from your computer to map columns and preview rows.'}
             </p>
             <div className="flex flex-wrap items-center justify-center gap-2.5">
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="h-9 px-4 rounded-lg bg-slate-900 hover:bg-slate-800 text-xs font-semibold text-white whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <Upload className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>{fileName ? 'Select Another File' : 'Select Excel / CSV File'}</span>
-              </button>
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="h-9 px-4 rounded-lg bg-slate-900 hover:bg-slate-800 text-xs font-semibold text-white whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{fileName ? 'Select Another File' : 'Select Excel / CSV File'}</span>
+                </button>
+              )}
 
               <button
                 type="button"

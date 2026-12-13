@@ -494,7 +494,7 @@ async function startServer(): Promise<void> {
   app.post('/api/company/opening-balance', requireAuth, (req: AuthenticatedRequest, res: Response) => {
     const actor = req.accountUser!;
     if (actor.role !== 'admin') {
-      res.status(403).json({ error: 'Only Admin can update company opening cash balance.' });
+      res.status(403).json({ error: 'Only Admins (Nitin or Ritika) can update company opening cash balance.' });
       return;
     }
     const openingBalance = Number(req.body?.openingBalance);
@@ -510,6 +510,10 @@ async function startServer(): Promise<void> {
 
   app.post('/api/transactions', requireAuth, (req: AuthenticatedRequest, res: Response) => {
     const actor = req.accountUser!;
+    if (actor.role !== 'admin') {
+      res.status(403).json({ error: 'Only Admins (Nitin or Ritika) can record or adjust entries.' });
+      return;
+    }
     const store = readStore();
     const check = validateTransactionPayload((req.body ?? {}) as Record<string, unknown>, store, actor);
     if (!check.ok) {
@@ -524,6 +528,10 @@ async function startServer(): Promise<void> {
 
   app.post('/api/transactions/bulk', requireAuth, (req: AuthenticatedRequest, res: Response) => {
     const actor = req.accountUser!;
+    if (actor.role !== 'admin') {
+      res.status(403).json({ error: 'Only Admins (Nitin or Ritika) can import Excel entries.' });
+      return;
+    }
     const items = Array.isArray(req.body?.transactions) ? req.body.transactions : null;
     if (!items || items.length === 0) {
       res.status(400).json({ error: 'Provide at least one validated row to import.' });
@@ -554,15 +562,15 @@ async function startServer(): Promise<void> {
 
   app.delete('/api/transactions/:id', requireAuth, (req: AuthenticatedRequest, res: Response) => {
     const actor = req.accountUser!;
+    if (actor.role !== 'admin') {
+      res.status(403).json({ error: 'Only Admins (Nitin or Ritika) can delete entries.' });
+      return;
+    }
     const id = req.params.id;
     const store = readStore();
     const target = store.transactions.find((t) => t.id === id);
     if (!target) {
       res.status(404).json({ error: 'Transaction not found.' });
-      return;
-    }
-    if (actor.role !== 'admin' && target.createdBy !== actor.id && target.accountId !== actor.id) {
-      res.status(403).json({ error: 'You can only delete entries you logged.' });
       return;
     }
     store.transactions = store.transactions.filter((t) => t.id !== id);
@@ -574,7 +582,7 @@ async function startServer(): Promise<void> {
   app.post('/api/salaries', requireAuth, (req: AuthenticatedRequest, res: Response) => {
     const actor = req.accountUser!;
     if (actor.role !== 'admin') {
-      res.status(403).json({ error: 'Only Admin can register fixed monthly salaries.' });
+      res.status(403).json({ error: 'Only Admins (Nitin or Ritika) can register fixed monthly salaries.' });
       return;
     }
 
@@ -629,7 +637,7 @@ async function startServer(): Promise<void> {
   app.post('/api/salaries/:id/revise', requireAuth, (req: AuthenticatedRequest, res: Response) => {
     const actor = req.accountUser!;
     if (actor.role !== 'admin') {
-      res.status(403).json({ error: 'Only Admin can log salary upgrades or revisions.' });
+      res.status(403).json({ error: 'Only Admins (Nitin or Ritika) can log salary upgrades or revisions.' });
       return;
     }
 
@@ -704,7 +712,7 @@ async function startServer(): Promise<void> {
   app.post('/api/accounting/reset-demo', requireAuth, (req: AuthenticatedRequest, res: Response) => {
     const actor = req.accountUser!;
     if (actor.role !== 'admin') {
-      res.status(403).json({ error: 'Only Admin can reset the accounting ledger.' });
+      res.status(403).json({ error: 'Only Admins (Nitin or Ritika) can reset the accounting ledger.' });
       return;
     }
     const store = readStore();
