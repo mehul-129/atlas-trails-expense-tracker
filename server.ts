@@ -1437,7 +1437,30 @@ async function startServer(): Promise<void> {
 
   // Smart AI Endpoints (Admin-only for ledger mutations, powered by Gemini API server-side)
   app.post('/api/ai/command', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
-    const actor = req.accountUser!;
+    const clientStore =
+      req.body?.store && Array.isArray(req.body.store.accounts)
+        ? {
+            accounts: req.body.store.accounts as AccountHolder[],
+            openingBalance: Number(req.body.store.openingBalance ?? 0) || 0,
+            transactions: Array.isArray(req.body.store.transactions)
+              ? (req.body.store.transactions as LedgerTransaction[])
+              : [],
+            salaries: Array.isArray(req.body.store.salaries)
+              ? (req.body.store.salaries as SalaryRecord[])
+              : [],
+            lockedMonths: Array.isArray(req.body.store.lockedMonths)
+              ? (req.body.store.lockedMonths as string[])
+              : [],
+          }
+        : null;
+
+    const actorCandidate =
+      clientStore && req.body?.actor && typeof req.body.actor.id === 'string'
+        ? clientStore.accounts.find((a) => a.id === req.body.actor.id) ??
+          (req.body.actor as AccountHolder)
+        : req.accountUser!;
+
+    const actor = actorCandidate;
     if (actor.role !== 'admin') {
       res.status(403).json({
         error: 'Only Admins (Nitin, Ritika, or added Admins) can run Smart AI ledger commands.',
@@ -1452,26 +1475,28 @@ async function startServer(): Promise<void> {
     }
 
     const mode = req.body?.mode === 'single_entry' ? 'single_entry' : 'command';
-    const autoApply = Boolean(req.body?.autoApply) && mode !== 'single_entry';
+    const stateless = Boolean(req.body?.stateless) || Boolean(clientStore);
+    const autoApply = !stateless && Boolean(req.body?.autoApply) && mode !== 'single_entry';
     const todayIso = new Date().toISOString().slice(0, 10);
-    const store = readStore();
+    const store = clientStore ? null : readStore();
+    const effectiveStore = clientStore ?? {
+      accounts: store!.accounts,
+      openingBalance: store!.openingBalance,
+      transactions: store!.transactions,
+      salaries: store!.salaries,
+      lockedMonths: store!.lockedMonths,
+    };
 
     try {
       const interpreted = await interpretAccountingCommandWithAi({
         prompt,
         mode,
-        store: {
-          accounts: store.accounts,
-          openingBalance: store.openingBalance,
-          transactions: store.transactions,
-          salaries: store.salaries,
-          lockedMonths: store.lockedMonths,
-        },
+        store: effectiveStore,
         actor,
         todayIso,
       });
 
-      if (autoApply && interpreted.actions.length > 0) {
+      if (autoApply && store && interpreted.actions.length > 0) {
         const exec = applyAiActions(
           {
             accounts: store.accounts,
@@ -1579,7 +1604,29 @@ async function startServer(): Promise<void> {
   });
 
   app.post('/api/ai/excel', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
-    const actor = req.accountUser!;
+    const clientStore =
+      req.body?.store && Array.isArray(req.body.store.accounts)
+        ? {
+            accounts: req.body.store.accounts as AccountHolder[],
+            openingBalance: Number(req.body.store.openingBalance ?? 0) || 0,
+            transactions: Array.isArray(req.body.store.transactions)
+              ? (req.body.store.transactions as LedgerTransaction[])
+              : [],
+            salaries: Array.isArray(req.body.store.salaries)
+              ? (req.body.store.salaries as SalaryRecord[])
+              : [],
+            lockedMonths: Array.isArray(req.body.store.lockedMonths)
+              ? (req.body.store.lockedMonths as string[])
+              : [],
+          }
+        : null;
+
+    const actor =
+      clientStore && req.body?.actor && typeof req.body.actor.id === 'string'
+        ? clientStore.accounts.find((a) => a.id === req.body.actor.id) ??
+          (req.body.actor as AccountHolder)
+        : req.accountUser!;
+
     if (actor.role !== 'admin') {
       res.status(403).json({ error: 'Only Admins can use Smart AI to analyze and import Excel sheets.' });
       return;
@@ -1598,27 +1645,29 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    const autoApply = Boolean(req.body?.autoApply);
+    const stateless = Boolean(req.body?.stateless) || Boolean(clientStore);
+    const autoApply = !stateless && Boolean(req.body?.autoApply);
     const todayIso = new Date().toISOString().slice(0, 10);
-    const store = readStore();
+    const store = clientStore ? null : readStore();
+    const effectiveStore = clientStore ?? {
+      accounts: store!.accounts,
+      openingBalance: store!.openingBalance,
+      transactions: store!.transactions,
+      salaries: store!.salaries,
+      lockedMonths: store!.lockedMonths,
+    };
 
     try {
       const interpreted = await interpretExcelRowsWithAi({
         fileName,
         headers,
         rawRows,
-        store: {
-          accounts: store.accounts,
-          openingBalance: store.openingBalance,
-          transactions: store.transactions,
-          salaries: store.salaries,
-          lockedMonths: store.lockedMonths,
-        },
+        store: effectiveStore,
         actor,
         todayIso,
       });
 
-      if (autoApply && (interpreted.newAccounts.length > 0 || interpreted.rows.length > 0)) {
+      if (autoApply && store && (interpreted.newAccounts.length > 0 || interpreted.rows.length > 0)) {
         const actions: AiAction[] = [
           ...interpreted.newAccounts.map((acc) => ({
             kind: 'create_account' as const,

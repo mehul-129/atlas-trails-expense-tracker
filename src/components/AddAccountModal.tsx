@@ -1,17 +1,20 @@
 import React, { useState } from 'react';
 import { UserPlus, X } from 'lucide-react';
-import type { AccountHolder, AccountRole, SalaryRecord } from '../lib/types.ts';
+import { createCompanyAccountInDb } from '../lib/firestoreStore.ts';
+import type { AccountHolder, AccountRole } from '../lib/types.ts';
 
 interface AddAccountModalProps {
-  token: string;
+  ownerUid: string;
+  actor: AccountHolder;
+  existingAccounts: AccountHolder[];
   onClose: () => void;
-  onAccountCreated: (account: AccountHolder, salary: SalaryRecord) => void;
 }
 
 export function AddAccountModal({
-  token,
+  ownerUid,
+  actor,
+  existingAccounts,
   onClose,
-  onAccountCreated,
 }: AddAccountModalProps) {
   const [name, setName] = useState('');
   const [designation, setDesignation] = useState('');
@@ -41,30 +44,19 @@ export function AddAccountModal({
 
     setSubmitting(true);
     try {
-      const res = await fetch('/api/accounts', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-          'X-Atlas-Account': token,
-        },
-        body: JSON.stringify({
-          name: name.trim(),
-          designation: designation.trim(),
-          email: email.trim(),
-          role,
-          initialSalary: parsedSalary,
-        }),
+      await createCompanyAccountInDb({
+        ownerUid,
+        actor,
+        existingAccounts,
+        name: name.trim(),
+        designation: designation.trim(),
+        email: email.trim(),
+        role,
+        initialSalary: parsedSalary,
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error ?? 'Could not add company account.');
-        return;
-      }
-      onAccountCreated(data.account, data.salary);
       onClose();
-    } catch {
-      setError('Network error while adding company account.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not add company account.');
     } finally {
       setSubmitting(false);
     }
@@ -72,18 +64,21 @@ export function AddAccountModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-[#2C1A15]/45 backdrop-blur-xs flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="add-account-modal-title"
     >
-      <div className="w-full max-w-lg bg-white border border-slate-200 rounded-xl shadow-xl overflow-hidden">
-        <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+      <div className="w-full max-w-lg bg-[#FFFDF9] border border-[#E4D5C3] rounded-2xl shadow-atlas-lg overflow-hidden">
+        <div className="px-6 py-4 border-b border-[#E4D5C3] bg-[#F5ECE0]/50 flex items-center justify-between">
           <div>
-            <h2 id="add-account-modal-title" className="font-display text-lg font-bold text-slate-900">
+            <h2
+              id="add-account-modal-title"
+              className="font-serif text-lg font-semibold text-[#8E352E]"
+            >
               Add Company Account
             </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
+            <p className="text-xs text-[#6E5649] mt-0.5">
               Creates a dedicated ledger statement, account switcher profile, and locked payroll entry.
             </p>
           </div>
@@ -91,7 +86,7 @@ export function AddAccountModal({
             type="button"
             onClick={onClose}
             aria-label="Close add account modal"
-            className="p-2 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+            className="p-2 rounded-xl text-[#6E5649] hover:text-[#2C1A15] hover:bg-[#F5ECE0] cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -101,7 +96,7 @@ export function AddAccountModal({
           {error && (
             <div
               role="alert"
-              className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700 font-medium"
+              className="p-3 rounded-xl bg-[#FBEAEA] border border-[#F0C8C8] text-xs text-[#9E2A2B] font-medium"
             >
               {error}
             </div>
@@ -109,7 +104,7 @@ export function AddAccountModal({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label htmlFor="acc-name" className="block text-xs font-semibold text-slate-700 mb-1.5">
+              <label htmlFor="acc-name" className="block text-xs font-semibold text-[#2C1A15] mb-1.5">
                 Full / Display Name
               </label>
               <input
@@ -118,13 +113,16 @@ export function AddAccountModal({
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="e.g. Mehul"
-                className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                className="w-full h-10 px-3 rounded-xl border border-[#E4D5C3] bg-[#FFFDF9] text-sm text-[#2C1A15] focus:outline-none focus:ring-2 focus:ring-[#C45D28]/30 focus:border-[#C45D28]"
                 required
               />
             </div>
 
             <div>
-              <label htmlFor="acc-designation" className="block text-xs font-semibold text-slate-700 mb-1.5">
+              <label
+                htmlFor="acc-designation"
+                className="block text-xs font-semibold text-[#2C1A15] mb-1.5"
+              >
                 Designation / Role Title
               </label>
               <input
@@ -133,7 +131,7 @@ export function AddAccountModal({
                 value={designation}
                 onChange={(e) => setDesignation(e.target.value)}
                 placeholder="e.g. Operations Manager"
-                className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                className="w-full h-10 px-3 rounded-xl border border-[#E4D5C3] bg-[#FFFDF9] text-sm text-[#2C1A15] focus:outline-none focus:ring-2 focus:ring-[#C45D28]/30 focus:border-[#C45D28]"
                 required
               />
             </div>
@@ -141,7 +139,7 @@ export function AddAccountModal({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label htmlFor="acc-email" className="block text-xs font-semibold text-slate-700 mb-1.5">
+              <label htmlFor="acc-email" className="block text-xs font-semibold text-[#2C1A15] mb-1.5">
                 Company Email (Optional)
               </label>
               <input
@@ -150,12 +148,12 @@ export function AddAccountModal({
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="e.g. mehul@atlastrails.in"
-                className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                className="w-full h-10 px-3 rounded-xl border border-[#E4D5C3] bg-[#FFFDF9] text-sm text-[#2C1A15] focus:outline-none focus:ring-2 focus:ring-[#C45D28]/30 focus:border-[#C45D28]"
               />
             </div>
 
             <div>
-              <label htmlFor="acc-salary" className="block text-xs font-semibold text-slate-700 mb-1.5">
+              <label htmlFor="acc-salary" className="block text-xs font-semibold text-[#2C1A15] mb-1.5">
                 Initial Monthly Salary (₹)
               </label>
               <input
@@ -166,23 +164,23 @@ export function AddAccountModal({
                 value={initialSalary}
                 onChange={(e) => setInitialSalary(e.target.value)}
                 placeholder="0"
-                className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white font-mono tabular-nums text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                className="w-full h-10 px-3 rounded-xl border border-[#E4D5C3] bg-[#FFFDF9] font-mono tabular-nums text-sm text-[#2C1A15] focus:outline-none focus:ring-2 focus:ring-[#C45D28]/30 focus:border-[#C45D28]"
               />
             </div>
           </div>
 
           <div>
-            <span className="block text-xs font-semibold text-slate-700 mb-1.5">
+            <span className="block text-xs font-semibold text-[#2C1A15] mb-1.5">
               Access Permission
             </span>
             <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
                 onClick={() => setRole('member')}
-                className={`py-2.5 px-3 rounded-lg border text-xs font-semibold cursor-pointer text-left ${
+                className={`py-2.5 px-3 rounded-xl border text-xs font-semibold cursor-pointer text-left transition-colors ${
                   role === 'member'
-                    ? 'bg-slate-900 text-white border-slate-900'
-                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                    ? 'bg-[#8E352E] text-[#FFFDF9] border-[#8E352E]'
+                    : 'bg-[#FFFDF9] text-[#2C1A15] border-[#E4D5C3] hover:bg-[#F5ECE0]'
                 }`}
               >
                 Account Holder (View-Only)
@@ -190,10 +188,10 @@ export function AddAccountModal({
               <button
                 type="button"
                 onClick={() => setRole('admin')}
-                className={`py-2.5 px-3 rounded-lg border text-xs font-semibold cursor-pointer text-left ${
+                className={`py-2.5 px-3 rounded-xl border text-xs font-semibold cursor-pointer text-left transition-colors ${
                   role === 'admin'
-                    ? 'bg-emerald-700 text-white border-emerald-700'
-                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                    ? 'bg-[#C45D28] text-[#FFFDF9] border-[#C45D28]'
+                    : 'bg-[#FFFDF9] text-[#2C1A15] border-[#E4D5C3] hover:bg-[#F5ECE0]'
                 }`}
               >
                 Admin (Full Edit Access)
@@ -201,18 +199,18 @@ export function AddAccountModal({
             </div>
           </div>
 
-          <div className="pt-2 flex items-center justify-end gap-2.5 border-t border-slate-100">
+          <div className="pt-3 flex items-center justify-end gap-2.5 border-t border-[#E4D5C3]/70">
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+              className="px-4 py-2 rounded-xl border border-[#E4D5C3] bg-[#FFFDF9] hover:bg-[#F5ECE0] text-xs font-semibold text-[#2C1A15] cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={submitting}
-              className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-xs font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer"
+              className="px-4 py-2 rounded-xl bg-[#C45D28] hover:bg-[#A84B1D] disabled:opacity-60 text-xs font-semibold text-[#FFFDF9] inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
             >
               <UserPlus className="w-3.5 h-3.5" aria-hidden="true" />
               <span>{submitting ? 'Adding Account...' : 'Create Company Account'}</span>

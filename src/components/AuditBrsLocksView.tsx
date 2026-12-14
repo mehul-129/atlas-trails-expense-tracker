@@ -1,7 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { CheckCircle2, Clock, Lock, Unlock } from 'lucide-react';
 import { computeCashAndBankBook } from '../lib/accountingEngine.ts';
 import { formatINR } from '../lib/finance.ts';
+import { toggleMonthLockInDb, toggleTransactionReconciledInDb } from '../lib/firestoreStore.ts';
 import type {
   AccountHolder,
   AuditLogEntry,
@@ -15,9 +16,7 @@ interface AuditBrsLocksViewProps {
   lockedMonths: string[];
   auditLogs: AuditLogEntry[];
   currentUser: AccountHolder;
-  token: string;
-  onReconciledUpdated: (tx: LedgerTransaction, auditLogs?: AuditLogEntry[]) => void;
-  onLockedMonthsUpdated: (lockedMonths: string[], auditLogs?: AuditLogEntry[]) => void;
+  ownerUid: string;
 }
 
 export function AuditBrsLocksView({
@@ -27,9 +26,7 @@ export function AuditBrsLocksView({
   lockedMonths,
   auditLogs,
   currentUser,
-  token,
-  onReconciledUpdated,
-  onLockedMonthsUpdated,
+  ownerUid,
 }: AuditBrsLocksViewProps) {
   const isAdmin = currentUser.role === 'admin';
   const defaultMonth = new Date().toISOString().slice(0, 7);
@@ -54,25 +51,21 @@ export function AuditBrsLocksView({
 
   async function handleToggleReconcile(txId: string, nextCleared: boolean) {
     setError(null);
+    const tx = transactions.find((t) => t.id === txId);
+    if (!tx) {
+      setError('Voucher not found.');
+      return;
+    }
     setTogglingId(txId);
     try {
-      const res = await fetch(`/api/transactions/${txId}/reconcile`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-          'X-Atlas-Account': token,
-        },
-        body: JSON.stringify({ reconciled: nextCleared }),
+      await toggleTransactionReconciledInDb({
+        ownerUid,
+        actor: currentUser,
+        tx,
+        reconciled: nextCleared,
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error ?? 'Failed to update BRS clearance.');
-        return;
-      }
-      onReconciledUpdated(data.transaction, data.auditLogs);
-    } catch {
-      setError('Network error while updating BRS clearance.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update BRS clearance.');
     } finally {
       setTogglingId(null);
     }
@@ -82,23 +75,15 @@ export function AuditBrsLocksView({
     setError(null);
     setLockingMonth(true);
     try {
-      const res = await fetch('/api/accounting/period-lock', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-          'X-Atlas-Account': token,
-        },
-        body: JSON.stringify({ month, locked }),
+      await toggleMonthLockInDb({
+        ownerUid,
+        actor: currentUser,
+        currentLockedMonths: lockedMonths,
+        month,
+        locked,
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error ?? 'Failed to update month lock.');
-        return;
-      }
-      onLockedMonthsUpdated(data.lockedMonths, data.auditLogs);
-    } catch {
-      setError('Network error while updating period lock.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update month lock.');
     } finally {
       setLockingMonth(false);
     }
@@ -107,41 +92,40 @@ export function AuditBrsLocksView({
   return (
     <div className="space-y-6">
       {error && (
-        <div role="alert" className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs font-medium text-red-700">
+        <div role="alert" className="p-3 rounded-xl bg-[#FBEAEA] border border-[#F0C8C8] text-xs font-medium text-[#9E2A2B]">
           {error}
         </div>
       )}
 
-      {/* Bank Reconciliation (BRS) Summary + Table */}
-      <section aria-label="Bank Reconciliation Statement" className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="p-5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
+      <section aria-label="Bank Reconciliation Statement" className="bg-[#FFFDF9] border border-[#E4D5C3] rounded-2xl shadow-atlas overflow-hidden">
+        <div className="p-5 border-b border-[#E4D5C3] flex flex-wrap items-center justify-between gap-4">
           <div>
-            <h2 className="font-display text-base font-bold text-slate-900">
+            <h2 className="font-serif text-lg font-semibold text-[#8E352E]">
               Bank Reconciliation (BRS) — Bank, UPI &amp; NetBanking
             </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
+            <p className="text-xs text-[#6E5649] mt-0.5">
               Compare Atlas Trails Book Balance against Cleared Bank Statement Balance
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-6">
             <div>
-              <span className="text-[11px] text-slate-500 block">Bank Book Balance</span>
-              <span className="font-mono tabular-nums text-base font-bold text-slate-900">
+              <span className="text-[11px] text-[#6E5649] block">Bank Book Balance</span>
+              <span className="font-mono tabular-nums text-base font-bold text-[#2C1A15]">
                 {formatINR(bankBook.closingBookBalance)}
               </span>
             </div>
             <div>
-              <span className="text-[11px] text-slate-500 block">Cleared Bank Balance</span>
-              <span className="font-mono tabular-nums text-base font-bold text-emerald-700">
+              <span className="text-[11px] text-[#6E5649] block">Cleared Bank Balance</span>
+              <span className="font-mono tabular-nums text-base font-bold text-[#2E6F40]">
                 {formatINR(bankBook.clearedBalance)}
               </span>
             </div>
             <div>
-              <span className="text-[11px] text-slate-500 block">Uncleared Difference</span>
+              <span className="text-[11px] text-[#6E5649] block">Uncleared Difference</span>
               <span
                 className={`font-mono tabular-nums text-base font-bold ${
-                  Math.abs(bankBook.unclearedDelta) < 0.01 ? 'text-slate-600' : 'text-amber-700'
+                  Math.abs(bankBook.unclearedDelta) < 0.01 ? 'text-[#6E5649]' : 'text-[#B4690E]'
                 }`}
               >
                 {formatINR(bankBook.unclearedDelta)}
@@ -153,7 +137,7 @@ export function AuditBrsLocksView({
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
-              <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+              <tr className="border-b border-[#E4D5C3] bg-[#F5ECE0]/75 text-[11px] font-semibold uppercase tracking-wide text-[#6E5649]">
                 <th className="py-3 px-4">Date</th>
                 <th className="py-3 px-4">Voucher #</th>
                 <th className="py-3 px-4">Party &amp; Narration</th>
@@ -162,32 +146,32 @@ export function AuditBrsLocksView({
                 <th className="py-3 px-4 text-right">Statement Status</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 text-xs">
+            <tbody className="divide-y divide-[#E4D5C3]/60 text-xs">
               {bankBook.rows.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="py-8 px-4 text-center text-slate-500">
+                  <td colSpan={6} className="py-8 px-4 text-center text-[#6E5649]">
                     No Bank, UPI, NetBanking, or Card vouchers posted yet.
                   </td>
                 </tr>
               ) : (
                 bankBook.rows.map((r) => (
-                  <tr key={r.id} className="hover:bg-slate-50/70">
-                    <td className="py-2.5 px-4 font-mono tabular-nums text-slate-600 whitespace-nowrap">
+                  <tr key={r.id} className="hover:bg-[#F5ECE0]/45">
+                    <td className="py-2.5 px-4 font-mono tabular-nums text-[#6E5649] whitespace-nowrap">
                       {r.date}
                     </td>
-                    <td className="py-2.5 px-4 font-mono font-semibold text-slate-900 whitespace-nowrap">
+                    <td className="py-2.5 px-4 font-mono font-semibold text-[#2C1A15] whitespace-nowrap">
                       {r.voucherNumber}
                     </td>
                     <td className="py-2.5 px-4">
-                      <span className="font-medium text-slate-900 block">{r.counterAccount}</span>
-                      <span className="text-slate-500">{r.particulars}</span>
+                      <span className="font-medium text-[#2C1A15] block">{r.counterAccount}</span>
+                      <span className="text-[#6E5649]">{r.particulars}</span>
                     </td>
-                    <td className="py-2.5 px-4 text-slate-700 whitespace-nowrap">{r.mode}</td>
+                    <td className="py-2.5 px-4 text-[#6E5649] whitespace-nowrap">{r.mode}</td>
                     <td className="py-2.5 px-4 text-right font-mono tabular-nums font-bold whitespace-nowrap">
                       {r.debit > 0 ? (
-                        <span className="text-emerald-700">+{formatINR(r.debit)} Dr</span>
+                        <span className="text-[#2E6F40]">+{formatINR(r.debit)} Dr</span>
                       ) : (
-                        <span className="text-red-700">-{formatINR(r.credit)} Cr</span>
+                        <span className="text-[#9E2A2B]">-{formatINR(r.credit)} Cr</span>
                       )}
                     </td>
                     <td className="py-2.5 px-4 text-right whitespace-nowrap">
@@ -196,10 +180,10 @@ export function AuditBrsLocksView({
                           type="button"
                           disabled={togglingId === r.id}
                           onClick={() => handleToggleReconcile(r.id, !r.reconciled)}
-                          className={`px-3 py-1.5 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1.5 border cursor-pointer ${
+                          className={`px-3 py-1.5 rounded-xl text-[11px] font-semibold inline-flex items-center gap-1.5 border cursor-pointer transition-colors ${
                             r.reconciled
-                              ? 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100'
-                              : 'bg-amber-50 border-amber-200 text-amber-800 hover:bg-amber-100'
+                              ? 'bg-[#EAF4EC] border-[#C8E2CE] text-[#2E6F40] hover:bg-[#DCEEE0]'
+                              : 'bg-[#FEF5E7] border-[#F3DCB8] text-[#B4690E] hover:bg-[#FCECD2]'
                           }`}
                         >
                           {r.reconciled ? (
@@ -215,7 +199,7 @@ export function AuditBrsLocksView({
                           )}
                         </button>
                       ) : (
-                        <span className={`font-semibold ${r.reconciled ? 'text-emerald-700' : 'text-amber-700'}`}>
+                        <span className={`font-semibold ${r.reconciled ? 'text-[#2E6F40]' : 'text-[#B4690E]'}`}>
                           {r.reconciled ? 'Cleared' : 'Uncleared'}
                         </span>
                       )}
@@ -228,14 +212,13 @@ export function AuditBrsLocksView({
         </div>
       </section>
 
-      {/* Month-End Period Lock Manager */}
-      <section aria-label="Month-End Period Lock" className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+      <section aria-label="Month-End Period Lock" className="bg-[#FFFDF9] border border-[#E4D5C3] rounded-2xl shadow-atlas p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
-            <h2 className="font-display text-base font-bold text-slate-900">
+            <h2 className="font-serif text-lg font-semibold text-[#8E352E]">
               Month-End Accounting Period Lock
             </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
+            <p className="text-xs text-[#6E5649] mt-0.5">
               Once a month is closed and locked, vouchers in that period cannot be created, edited, or deleted. Adjustments require a Journal Voucher in an open month.
             </p>
           </div>
@@ -247,13 +230,13 @@ export function AuditBrsLocksView({
                 type="month"
                 value={monthInput}
                 onChange={(e) => setMonthInput(e.target.value)}
-                className="h-9 px-3 rounded-lg border border-slate-300 bg-white text-xs font-mono text-slate-900"
+                className="h-9 px-3 rounded-xl border border-[#E4D5C3] bg-[#FFFDF9] text-xs font-mono text-[#2C1A15]"
               />
               <button
                 type="button"
                 disabled={lockingMonth || !monthInput}
                 onClick={() => handlePeriodLock(monthInput, !lockedMonths.includes(monthInput))}
-                className="h-9 px-3.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-xs font-semibold text-white whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer"
+                className="h-9 px-3.5 rounded-xl bg-[#8E352E] hover:bg-[#742A24] text-xs font-semibold text-[#FFFDF9] whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <Lock className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>
@@ -266,21 +249,21 @@ export function AuditBrsLocksView({
 
         <div className="flex flex-wrap items-center gap-2">
           {lockedMonths.length === 0 ? (
-            <span className="text-xs text-slate-500">All accounting months are currently open.</span>
+            <span className="text-xs text-[#6E5649]">All accounting months are currently open.</span>
           ) : (
             lockedMonths.map((m) => (
               <div
                 key={m}
-                className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-100 border border-slate-200 text-xs font-mono font-semibold text-slate-800"
+                className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#F5ECE0] border border-[#E4D5C3] text-xs font-mono font-semibold text-[#2C1A15]"
               >
-                <Lock className="w-3.5 h-3.5 text-amber-700" aria-hidden="true" />
+                <Lock className="w-3.5 h-3.5 text-[#B4690E]" aria-hidden="true" />
                 <span>{m}</span>
                 {isAdmin && (
                   <button
                     type="button"
                     onClick={() => handlePeriodLock(m, false)}
                     aria-label={`Unlock ${m}`}
-                    className="text-slate-500 hover:text-slate-900 cursor-pointer"
+                    className="text-[#6E5649] hover:text-[#2C1A15] cursor-pointer"
                   >
                     <Unlock className="w-3.5 h-3.5" aria-hidden="true" />
                   </button>
@@ -291,14 +274,13 @@ export function AuditBrsLocksView({
         </div>
       </section>
 
-      {/* Immutable Read-Only Audit Trail */}
-      <section aria-label="Accounting Audit Trail" className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="p-5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+      <section aria-label="Accounting Audit Trail" className="bg-[#FFFDF9] border border-[#E4D5C3] rounded-2xl shadow-atlas overflow-hidden">
+        <div className="p-5 border-b border-[#E4D5C3] flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="font-display text-base font-bold text-slate-900">
+            <h2 className="font-serif text-lg font-semibold text-[#8E352E]">
               Immutable Audit Log ({auditLogs.length})
             </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
+            <p className="text-xs text-[#6E5649] mt-0.5">
               Chronological read-only trail of every voucher, bill payment, salary change, BRS update, and AI execution.
             </p>
           </div>
@@ -308,14 +290,14 @@ export function AuditBrsLocksView({
             value={auditSearch}
             onChange={(e) => setAuditSearch(e.target.value)}
             placeholder="Filter by actor, voucher, or action..."
-            className="h-9 px-3 rounded-lg border border-slate-300 bg-white text-xs text-slate-900 w-full sm:w-64"
+            className="h-9 px-3 rounded-xl border border-[#E4D5C3] bg-[#FFFDF9] text-xs text-[#2C1A15] w-full sm:w-64 focus:outline-none focus:border-[#C45D28]"
           />
         </div>
 
         <div className="overflow-x-auto max-h-96 overflow-y-auto">
           <table className="w-full text-left border-collapse">
             <thead>
-              <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold uppercase tracking-wide text-slate-500 sticky top-0">
+              <tr className="border-b border-[#E4D5C3] bg-[#F5ECE0] text-[11px] font-semibold uppercase tracking-wide text-[#6E5649] sticky top-0">
                 <th className="py-2.5 px-4">Timestamp</th>
                 <th className="py-2.5 px-4">Logged By</th>
                 <th className="py-2.5 px-4">Action</th>
@@ -323,29 +305,29 @@ export function AuditBrsLocksView({
                 <th className="py-2.5 px-4">Details</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 text-xs">
+            <tbody className="divide-y divide-[#E4D5C3]/60 text-xs">
               {filteredLogs.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="py-8 px-4 text-center text-slate-500">
+                  <td colSpan={5} className="py-8 px-4 text-center text-[#6E5649]">
                     No audit entries recorded yet.
                   </td>
                 </tr>
               ) : (
                 filteredLogs.map((log) => (
-                  <tr key={log.id} className="hover:bg-slate-50/70">
-                    <td className="py-2.5 px-4 font-mono tabular-nums text-slate-500 whitespace-nowrap">
+                  <tr key={log.id} className="hover:bg-[#F5ECE0]/45">
+                    <td className="py-2.5 px-4 font-mono tabular-nums text-[#6E5649] whitespace-nowrap">
                       {log.timestamp.replace('T', ' ').slice(0, 19)}
                     </td>
-                    <td className="py-2.5 px-4 font-semibold text-slate-900 whitespace-nowrap">
+                    <td className="py-2.5 px-4 font-semibold text-[#2C1A15] whitespace-nowrap">
                       {log.actorName}
                     </td>
-                    <td className="py-2.5 px-4 font-medium text-slate-800 whitespace-nowrap">
+                    <td className="py-2.5 px-4 font-medium text-[#8E352E] whitespace-nowrap">
                       {log.action}
                     </td>
-                    <td className="py-2.5 px-4 font-mono text-slate-600 whitespace-nowrap">
+                    <td className="py-2.5 px-4 font-mono text-[#6E5649] whitespace-nowrap">
                       {log.reference ?? '—'}
                     </td>
-                    <td className="py-2.5 px-4 text-slate-600">{log.details}</td>
+                    <td className="py-2.5 px-4 text-[#6E5649]">{log.details}</td>
                   </tr>
                 ))
               )}

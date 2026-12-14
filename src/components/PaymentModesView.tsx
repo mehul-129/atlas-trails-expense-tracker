@@ -33,14 +33,13 @@ export function PaymentModesView({
     () =>
       transactions
         .filter((tx) => tx.type === 'given' || tx.type === 'expense')
-        .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : b.createdAt.localeCompare(a.createdAt))),
+        .sort((a, b) =>
+          a.date < b.date ? 1 : a.date > b.date ? -1 : b.createdAt.localeCompare(a.createdAt),
+        ),
     [transactions],
   );
 
-  const modeTotals = useMemo(
-    () => computePaymentModeSpend(transactions),
-    [transactions],
-  );
+  const modeTotals = useMemo(() => computePaymentModeSpend(transactions), [transactions]);
 
   const totalAllModes = useMemo(
     () => PAYMENT_MODES.reduce((sum, m) => sum + (modeTotals[m] ?? 0), 0),
@@ -72,10 +71,10 @@ export function PaymentModesView({
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="font-display text-lg font-bold text-slate-900">
+          <h2 className="font-serif text-xl font-semibold text-[#8E352E]">
             Expense &amp; Payment Modes
           </h2>
-          <p className="text-xs text-slate-500 mt-0.5">
+          <p className="text-xs text-[#6E5649] mt-0.5">
             Click UPI, NetBanking, Cash, or Card / Other below to inspect every vendor and payee breakdown.
           </p>
         </div>
@@ -84,7 +83,7 @@ export function PaymentModesView({
           <button
             type="button"
             onClick={onOpenNewExpense}
-            className="h-9 px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-xs font-semibold text-white whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer"
+            className="h-9 px-3.5 rounded-xl bg-[#C45D28] hover:bg-[#A84B1D] text-xs font-semibold text-[#FFFDF9] whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
           >
             <Plus className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Log Mode Expense</span>
@@ -100,15 +99,15 @@ export function PaymentModesView({
         <button
           type="button"
           onClick={() => setSelectedMode('ALL')}
-          className={`text-left p-4 rounded-xl border transition-colors cursor-pointer space-y-2 ${
+          className={`text-left p-4 rounded-2xl border transition-all cursor-pointer space-y-2 shadow-atlas ${
             selectedMode === 'ALL'
-              ? 'bg-slate-900 text-white border-slate-900'
-              : 'bg-white text-slate-900 border-slate-200 hover:border-slate-300'
+              ? 'bg-[#8E352E] text-[#FFFDF9] border-[#8E352E]'
+              : 'bg-[#FFFDF9] text-[#2C1A15] border-[#E4D5C3] hover:border-[#C45D28]'
           }`}
         >
           <span
             className={`text-xs font-semibold block ${
-              selectedMode === 'ALL' ? 'text-slate-300' : 'text-slate-500'
+              selectedMode === 'ALL' ? 'text-[#F5ECE0]/85' : 'text-[#6E5649]'
             }`}
           >
             All Payment Modes
@@ -118,10 +117,11 @@ export function PaymentModesView({
           </span>
           <span
             className={`text-[11px] block ${
-              selectedMode === 'ALL' ? 'text-slate-300' : 'text-slate-500'
+              selectedMode === 'ALL' ? 'text-[#F5ECE0]/80' : 'text-[#6E5649]'
             }`}
           >
-            {expenseTransactions.length} expense {expenseTransactions.length === 1 ? 'payment' : 'payments'}
+            {expenseTransactions.length} expense{' '}
+            {expenseTransactions.length === 1 ? 'payment' : 'payments'}
           </span>
         </button>
 
@@ -137,22 +137,22 @@ export function PaymentModesView({
               key={mode}
               type="button"
               onClick={() => setSelectedMode(mode)}
-              className={`text-left p-4 rounded-xl border transition-colors cursor-pointer space-y-2 ${
+              className={`text-left p-4 rounded-2xl border transition-all cursor-pointer space-y-2 shadow-atlas ${
                 isActive
-                  ? 'bg-slate-900 text-white border-slate-900'
-                  : 'bg-white text-slate-900 border-slate-200 hover:border-slate-300'
+                  ? 'bg-[#8E352E] text-[#FFFDF9] border-[#8E352E]'
+                  : 'bg-[#FFFDF9] text-[#2C1A15] border-[#E4D5C3] hover:border-[#C45D28]'
               }`}
             >
               <div className="flex items-center justify-between gap-2">
                 <span
                   className={`text-xs font-semibold ${
-                    isActive ? 'text-slate-200' : 'text-slate-600'
+                    isActive ? 'text-[#F5ECE0]/90' : 'text-[#6E5649]'
                   }`}
                 >
                   {mode}
                 </span>
                 <Icon
-                  className={`w-4 h-4 ${isActive ? 'text-emerald-400' : 'text-slate-400'}`}
+                  className={`w-4 h-4 ${isActive ? 'text-[#F5ECE0]' : 'text-[#C45D28]'}`}
                   aria-hidden="true"
                 />
               </div>
@@ -161,7 +161,7 @@ export function PaymentModesView({
               </span>
               <span
                 className={`text-[11px] block ${
-                  isActive ? 'text-slate-300' : 'text-slate-500'
+                  isActive ? 'text-[#F5ECE0]/80' : 'text-[#6E5649]'
                 }`}
               >
                 {count} {count === 1 ? 'payment' : 'payments'} · {pct}% share
@@ -174,18 +174,19 @@ export function PaymentModesView({
       {/* Drill-Down Vendor / Payee Breakdown Table */}
       <section
         aria-label="Payment mode drill-down details"
-        className="bg-white border border-slate-200 rounded-xl overflow-hidden"
+        className="bg-[#FFFDF9] border border-[#E4D5C3] rounded-2xl shadow-atlas overflow-hidden"
       >
-        <div className="p-5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+        <div className="p-5 border-b border-[#E4D5C3] flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h3 className="font-display text-base font-bold text-slate-900">
+            <h3 className="font-serif text-lg font-semibold text-[#8E352E]">
               {selectedMode === 'ALL'
                 ? 'All Expenses · Where & To Whom Paid'
                 : `${selectedMode} Payment Drill-Down`}
             </h3>
-            <p className="text-xs text-slate-500 mt-0.5">
-              {filteredExpenses.length} {filteredExpenses.length === 1 ? 'transaction' : 'transactions'} totaling{' '}
-              <span className="font-mono tabular-nums font-semibold text-slate-900">
+            <p className="text-xs text-[#6E5649] mt-0.5">
+              {filteredExpenses.length}{' '}
+              {filteredExpenses.length === 1 ? 'transaction' : 'transactions'} totaling{' '}
+              <span className="font-mono tabular-nums font-semibold text-[#2C1A15]">
                 {formatINR(selectedTotal)}
               </span>
             </p>
@@ -195,7 +196,7 @@ export function PaymentModesView({
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
-              <tr className="border-b border-slate-200 bg-slate-50/70 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+              <tr className="border-b border-[#E4D5C3] bg-[#F5ECE0]/75 text-[11px] font-semibold uppercase tracking-wide text-[#6E5649]">
                 <th className="py-3 px-4">Date</th>
                 <th className="py-3 px-4">Vendor / Payee (Where Spent)</th>
                 <th className="py-3 px-4">Category</th>
@@ -205,27 +206,31 @@ export function PaymentModesView({
                 <th className="py-3 px-4 text-right">Amount (₹)</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 text-xs">
+            <tbody className="divide-y divide-[#E4D5C3]/60 text-xs">
               {filteredExpenses.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-10 px-4 text-center text-slate-500">
+                  <td colSpan={7} className="py-10 px-4 text-center text-[#6E5649]">
                     No expenses recorded under {selectedMode}.
                   </td>
                 </tr>
               ) : (
                 filteredExpenses.map((tx) => (
-                  <tr key={tx.id} className="hover:bg-slate-50/70">
-                    <td className="py-3 px-4 font-mono tabular-nums text-slate-600 whitespace-nowrap">
+                  <tr key={tx.id} className="hover:bg-[#F5ECE0]/45 transition-colors">
+                    <td className="py-3 px-4 font-mono tabular-nums text-[#6E5649] whitespace-nowrap">
                       {tx.date}
                     </td>
-                    <td className="py-3 px-4 font-semibold text-slate-900">{tx.payee}</td>
-                    <td className="py-3 px-4 text-slate-700 whitespace-nowrap">{tx.category}</td>
-                    <td className="py-3 px-4 text-slate-600 max-w-xs">{tx.description}</td>
-                    <td className="py-3 px-4 font-medium text-slate-900 whitespace-nowrap">
+                    <td className="py-3 px-4 font-semibold text-[#2C1A15]">{tx.payee}</td>
+                    <td className="py-3 px-4 text-[#6E5649] whitespace-nowrap">{tx.category}</td>
+                    <td className="py-3 px-4 text-[#6E5649] max-w-xs">{tx.description}</td>
+                    <td className="py-3 px-4 font-medium text-[#2C1A15] whitespace-nowrap">
                       {tx.accountName}
                     </td>
-                    <td className="py-3 px-4 text-slate-700 whitespace-nowrap">{tx.paymentMode}</td>
-                    <td className="py-3 px-4 text-right font-mono tabular-nums font-bold text-red-700 whitespace-nowrap">
+                    <td className="py-3 px-4 whitespace-nowrap">
+                      <span className="px-2 py-0.5 rounded-md bg-[#F5ECE0] border border-[#E4D5C3] text-[11px] font-medium text-[#2C1A15]">
+                        {tx.paymentMode}
+                      </span>
+                    </td>
+                    <td className="py-3 px-4 text-right font-mono tabular-nums font-bold text-[#9E2A2B] whitespace-nowrap">
                       {formatINR(tx.amount)}
                     </td>
                   </tr>

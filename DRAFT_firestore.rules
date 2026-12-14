@@ -1,0 +1,642 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net (must remain first)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Phase 3: Global Security Primitives
+    // -------------------------------------------------------------------------
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrapAdmin() {
+      return isVerifiedUser() &&
+        'email' in request.auth.token &&
+        request.auth.token.email is string &&
+        request.auth.token.email.lower() == 'mehulmaheshwari0009@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin() ||
+        (isVerifiedUser() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isOwner(uid) {
+      return isVerifiedUser() && request.auth.uid == uid;
+    }
+
+    function isValidDateIso(s) {
+      return s is string && s.size() == 10 && s.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isValidMonthKey(s) {
+      return s is string && s.size() == 7 && s.matches('^\\d{4}-\\d{2}$');
+    }
+
+    function workspaceExists(workspaceId) {
+      return exists(/databases/$(database)/documents/workspaces/$(workspaceId));
+    }
+
+    function workspaceExistsOrCreating(workspaceId) {
+      return exists(/databases/$(database)/documents/workspaces/$(workspaceId)) ||
+        existsAfter(/databases/$(database)/documents/workspaces/$(workspaceId));
+    }
+
+    function isWorkspaceMember(workspaceId) {
+      return isVerifiedUser() &&
+        workspaceExists(workspaceId) &&
+        (
+          isAdmin() ||
+          exists(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid))
+        );
+    }
+
+    function isWorkspaceAdmin(workspaceId) {
+      return isVerifiedUser() &&
+        workspaceExists(workspaceId) &&
+        (
+          isAdmin() ||
+          (
+            exists(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid)) &&
+            get(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid)).data.role == 'admin'
+          )
+        );
+    }
+
+    function isWorkspaceAdminForCreate(workspaceId) {
+      return isVerifiedUser() &&
+        workspaceExistsOrCreating(workspaceId) &&
+        (
+          isAdmin() ||
+          (
+            exists(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid)) &&
+            get(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid)).data.role == 'admin'
+          )
+        );
+    }
+
+    function isMonthUnlocked(workspaceId, dateIso) {
+      return !(dateIso[0:7] in get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.lockedMonths);
+    }
+
+    // -------------------------------------------------------------------------
+    // Entity Validation Blueprints (create + update safe; no existing()/diff())
+    // -------------------------------------------------------------------------
+    function isValidUserProfile(data, uid) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'activeAccountId', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'activeAccountId', 'createdAt', 'updatedAt']) &&
+        data.uid is string && data.uid == uid && isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 150 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+        data.activeAccountId is string && isValidId(data.activeAccountId) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAdminDoc(data, uid) {
+      return data.keys().hasAll(['uid', 'email', 'role', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'role', 'createdAt']) &&
+        data.uid is string && data.uid == uid && isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 150 &&
+        data.role is string && data.role == 'admin' &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidWorkspace(data, workspaceId) {
+      return data.keys().hasAll(['id', 'name', 'ownerUid', 'openingBalance', 'lockedMonths', 'seeded', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'name', 'ownerUid', 'openingBalance', 'lockedMonths', 'seeded', 'createdAt', 'updatedAt']) &&
+        data.id is string && data.id == workspaceId && isValidId(data.id) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 100 &&
+        data.ownerUid is string && isValidId(data.ownerUid) &&
+        (data.openingBalance is int || data.openingBalance is float) &&
+        data.openingBalance >= 0 && data.openingBalance <= 1000000000 &&
+        data.lockedMonths is list && data.lockedMonths.size() <= 120 &&
+        (data.lockedMonths.size() == 0 || isValidMonthKey(data.lockedMonths[0])) &&
+        data.seeded is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidWorkspaceMember(data, workspaceId, uid) {
+      return data.keys().hasAll(['uid', 'workspaceId', 'email', 'displayName', 'role', 'linkedAccountId', 'ownerUid', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'workspaceId', 'email', 'displayName', 'role', 'linkedAccountId', 'inviteId', 'ownerUid', 'createdAt', 'updatedAt']) &&
+        data.uid is string && data.uid == uid && isValidId(data.uid) &&
+        data.workspaceId is string && data.workspaceId == workspaceId && isValidId(data.workspaceId) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 150 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+        data.role is string && data.role in ['admin', 'member'] &&
+        data.linkedAccountId is string && isValidId(data.linkedAccountId) &&
+        (!('inviteId' in data) || isValidId(data.inviteId)) &&
+        data.ownerUid is string && isValidId(data.ownerUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidWorkspaceInvite(data, workspaceId, inviteId) {
+      return data.keys().hasAll(['id', 'workspaceId', 'email', 'role', 'linkedAccountId', 'ownerUid', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'workspaceId', 'email', 'role', 'linkedAccountId', 'ownerUid', 'createdAt']) &&
+        data.id is string && data.id == inviteId && isValidId(data.id) &&
+        data.workspaceId is string && data.workspaceId == workspaceId && isValidId(data.workspaceId) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 150 &&
+        data.role is string && data.role in ['admin', 'member'] &&
+        data.linkedAccountId is string && isValidId(data.linkedAccountId) &&
+        data.ownerUid is string && isValidId(data.ownerUid) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidCompanyAccount(data, workspaceId, accountId) {
+      return data.keys().hasAll(['id', 'workspaceId', 'name', 'username', 'role', 'designation', 'ownerUid', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'workspaceId', 'name', 'username', 'role', 'designation', 'ownerUid', 'createdAt', 'updatedAt']) &&
+        data.id is string && data.id == accountId && isValidId(data.id) &&
+        data.workspaceId is string && data.workspaceId == workspaceId && isValidId(data.workspaceId) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 60 &&
+        data.username is string && data.username.size() >= 1 && data.username.size() <= 64 && isValidId(data.username) &&
+        data.role is string && data.role in ['admin', 'member'] &&
+        data.designation is string && data.designation.size() >= 2 && data.designation.size() <= 80 &&
+        data.ownerUid is string && isValidId(data.ownerUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAccountContact(data, workspaceId, accountId) {
+      return data.keys().hasAll(['accountId', 'workspaceId', 'email', 'ownerUid', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['accountId', 'workspaceId', 'email', 'ownerUid', 'createdAt', 'updatedAt']) &&
+        data.accountId is string && data.accountId == accountId && isValidId(data.accountId) &&
+        data.workspaceId is string && data.workspaceId == workspaceId && isValidId(data.workspaceId) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 150 &&
+        data.ownerUid is string && isValidId(data.ownerUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTransaction(data, workspaceId, txId) {
+      return data.keys().hasAll([
+          'id', 'workspaceId', 'date', 'type', 'voucherType', 'voucherNumber',
+          'coaId', 'coaName', 'accountId', 'accountName', 'category', 'payee',
+          'description', 'amount', 'baseAmount', 'gstRate', 'gstMode', 'gstAmount',
+          'cgstAmount', 'sgstAmount', 'igstAmount', 'paymentMode', 'isAdjustment',
+          'reconciled', 'lines', 'createdBy', 'ownerUid', 'createdAtIso', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'workspaceId', 'date', 'type', 'voucherType', 'voucherNumber',
+          'coaId', 'coaName', 'contraDirection', 'accountId', 'accountName',
+          'category', 'payee', 'description', 'amount', 'baseAmount', 'gstRate',
+          'gstMode', 'gstAmount', 'cgstAmount', 'sgstAmount', 'igstAmount',
+          'tdsRate', 'tdsAmount', 'invoiceNumber', 'partyGstin',
+          'billAttachmentName', 'paymentMode', 'isAdjustment', 'reconciled',
+          'reconciledDate', 'lines', 'createdBy', 'ownerUid', 'createdAtIso', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id == txId && isValidId(data.id) &&
+        data.workspaceId is string && data.workspaceId == workspaceId && isValidId(data.workspaceId) &&
+        isValidDateIso(data.date) &&
+        data.type is string && data.type in ['taken', 'given', 'expense', 'revenue'] &&
+        data.voucherType is string && data.voucherType in ['Payment', 'Receipt', 'Journal', 'Contra'] &&
+        data.voucherNumber is string && data.voucherNumber.size() >= 1 && data.voucherNumber.size() <= 64 &&
+        data.coaId is string && data.coaId.size() >= 1 && data.coaId.size() <= 128 &&
+        data.coaName is string && data.coaName.size() >= 1 && data.coaName.size() <= 120 &&
+        (!('contraDirection' in data) || (data.contraDirection is string && data.contraDirection in ['bank_to_cash', 'cash_to_bank', 'none'])) &&
+        data.accountId is string && isValidId(data.accountId) &&
+        data.accountName is string && data.accountName.size() >= 1 && data.accountName.size() <= 60 &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 80 &&
+        data.payee is string && data.payee.size() >= 1 && data.payee.size() <= 120 &&
+        data.description is string && data.description.size() >= 1 && data.description.size() <= 240 &&
+        (data.amount is int || data.amount is float) && data.amount > 0 && data.amount <= 100000000 &&
+        (data.baseAmount is int || data.baseAmount is float) && data.baseAmount >= 0 &&
+        (data.gstRate is int || data.gstRate is float) && data.gstRate in [0, 5, 12, 18] &&
+        data.gstMode is string && data.gstMode in ['cgst_sgst', 'igst'] &&
+        (data.gstAmount is int || data.gstAmount is float) && data.gstAmount >= 0 &&
+        (data.cgstAmount is int || data.cgstAmount is float) && data.cgstAmount >= 0 &&
+        (data.sgstAmount is int || data.sgstAmount is float) && data.sgstAmount >= 0 &&
+        (data.igstAmount is int || data.igstAmount is float) && data.igstAmount >= 0 &&
+        (!('tdsRate' in data) || ((data.tdsRate is int || data.tdsRate is float) && data.tdsRate >= 0 && data.tdsRate <= 30)) &&
+        (!('tdsAmount' in data) || ((data.tdsAmount is int || data.tdsAmount is float) && data.tdsAmount >= 0)) &&
+        (!('invoiceNumber' in data) || (data.invoiceNumber is string && data.invoiceNumber.size() <= 60)) &&
+        (!('partyGstin' in data) || (data.partyGstin is string && data.partyGstin.size() <= 20)) &&
+        (!('billAttachmentName' in data) || (data.billAttachmentName is string && data.billAttachmentName.size() <= 120)) &&
+        data.paymentMode is string && data.paymentMode in ['UPI', 'NetBanking', 'Cash', 'Card / Other'] &&
+        data.isAdjustment is bool &&
+        data.reconciled is bool &&
+        (!('reconciledDate' in data) || (data.reconciledDate is string && data.reconciledDate.size() <= 10)) &&
+        data.lines is list && data.lines.size() >= 2 && data.lines.size() <= 10 &&
+        data.lines[0] is map &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+        data.ownerUid is string && isValidId(data.ownerUid) &&
+        data.createdAtIso is string && data.createdAtIso.size() >= 10 && data.createdAtIso.size() <= 40 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidBill(data, workspaceId, billId) {
+      return data.keys().hasAll([
+          'id', 'workspaceId', 'kind', 'date', 'dueDate', 'partyName',
+          'invoiceNumber', 'category', 'baseAmount', 'gstRate', 'gstAmount',
+          'totalAmount', 'paidAmount', 'status', 'createdBy', 'ownerUid',
+          'createdAtIso', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'workspaceId', 'kind', 'date', 'dueDate', 'partyName',
+          'partyGstin', 'invoiceNumber', 'category', 'baseAmount', 'gstRate',
+          'gstAmount', 'totalAmount', 'paidAmount', 'status', 'notes',
+          'attachmentName', 'createdBy', 'ownerUid', 'createdAtIso', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id == billId && isValidId(data.id) &&
+        data.workspaceId is string && data.workspaceId == workspaceId && isValidId(data.workspaceId) &&
+        data.kind is string && data.kind in ['vendor_bill', 'client_invoice'] &&
+        isValidDateIso(data.date) &&
+        isValidDateIso(data.dueDate) &&
+        data.partyName is string && data.partyName.size() >= 1 && data.partyName.size() <= 120 &&
+        (!('partyGstin' in data) || (data.partyGstin is string && data.partyGstin.size() <= 20)) &&
+        data.invoiceNumber is string && data.invoiceNumber.size() >= 1 && data.invoiceNumber.size() <= 60 &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 80 &&
+        (data.baseAmount is int || data.baseAmount is float) && data.baseAmount >= 0 &&
+        (data.gstRate is int || data.gstRate is float) && data.gstRate in [0, 5, 12, 18] &&
+        (data.gstAmount is int || data.gstAmount is float) && data.gstAmount >= 0 &&
+        (data.totalAmount is int || data.totalAmount is float) && data.totalAmount > 0 && data.totalAmount <= 100000000 &&
+        (data.paidAmount is int || data.paidAmount is float) && data.paidAmount >= 0 && data.paidAmount <= data.totalAmount + 0.01 &&
+        data.status is string && data.status in ['Paid', 'Partially Paid', 'Overdue', 'Unpaid'] &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 240)) &&
+        (!('attachmentName' in data) || (data.attachmentName is string && data.attachmentName.size() <= 120)) &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+        data.ownerUid is string && isValidId(data.ownerUid) &&
+        data.createdAtIso is string && data.createdAtIso.size() >= 10 && data.createdAtIso.size() <= 40 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSalary(data, workspaceId, salaryId) {
+      return data.keys().hasAll([
+          'id', 'workspaceId', 'employeeName', 'roleTitle', 'initialSalary',
+          'currentSalary', 'isLocked', 'revisions', 'ownerUid', 'createdAtIso',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'workspaceId', 'employeeName', 'roleTitle', 'linkedAccountId',
+          'initialSalary', 'currentSalary', 'isLocked', 'revisions', 'ownerUid',
+          'createdAtIso', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id == salaryId && isValidId(data.id) &&
+        data.workspaceId is string && data.workspaceId == workspaceId && isValidId(data.workspaceId) &&
+        data.employeeName is string && data.employeeName.size() >= 1 && data.employeeName.size() <= 80 &&
+        data.roleTitle is string && data.roleTitle.size() >= 1 && data.roleTitle.size() <= 100 &&
+        (!('linkedAccountId' in data) || (data.linkedAccountId is string && data.linkedAccountId.size() <= 128)) &&
+        (data.initialSalary is int || data.initialSalary is float) && data.initialSalary >= 0 && data.initialSalary <= 10000000 &&
+        (data.currentSalary is int || data.currentSalary is float) && data.currentSalary >= 0 && data.currentSalary <= 10000000 &&
+        data.isLocked is bool && data.isLocked == true &&
+        data.revisions is list && data.revisions.size() <= 100 &&
+        (data.revisions.size() == 0 || data.revisions[0] is map) &&
+        data.ownerUid is string && isValidId(data.ownerUid) &&
+        data.createdAtIso is string && data.createdAtIso.size() >= 10 && data.createdAtIso.size() <= 40 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data, workspaceId, logId) {
+      return data.keys().hasAll(['id', 'workspaceId', 'timestamp', 'actorId', 'actorName', 'action', 'details', 'ownerUid', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'workspaceId', 'timestamp', 'actorId', 'actorName', 'action', 'details', 'reference', 'ownerUid', 'createdAt']) &&
+        data.id is string && data.id == logId && isValidId(data.id) &&
+        data.workspaceId is string && data.workspaceId == workspaceId && isValidId(data.workspaceId) &&
+        data.timestamp is string && data.timestamp.size() >= 10 && data.timestamp.size() <= 40 &&
+        data.actorId is string && data.actorId.size() >= 1 && data.actorId.size() <= 128 &&
+        data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 60 &&
+        data.action is string && data.action.size() >= 1 && data.action.size() <= 80 &&
+        data.details is string && data.details.size() >= 1 && data.details.size() <= 400 &&
+        (!('reference' in data) || (data.reference is string && data.reference.size() <= 120)) &&
+        data.ownerUid is string && isValidId(data.ownerUid) &&
+        data.createdAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // Health Check Document (Single-document GET only)
+    // -------------------------------------------------------------------------
+    match /test/{docId} {
+      allow get: if isVerifiedUser() && docId == 'connection';
+      allow list, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Private User Profiles (PII Isolated)
+    // -------------------------------------------------------------------------
+    match /users/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin() && existing().uid is string;
+      allow create: if isValidId(uid) &&
+        isOwner(uid) &&
+        isValidUserProfile(incoming(), uid) &&
+        incoming().email.lower() == request.auth.token.email.lower() &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(uid) &&
+        isValidUserProfile(incoming(), uid) &&
+        (isOwner(uid) || isAdmin()) &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'activeAccountId', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Global Admin Registry
+    // -------------------------------------------------------------------------
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin() && existing().role == 'admin';
+      allow create: if isValidId(uid) &&
+        isValidAdminDoc(incoming(), uid) &&
+        incoming().createdAt == request.time &&
+        (isBootstrapAdmin() || isAdmin());
+      allow update: if false;
+      allow delete: if isValidId(uid) && isBootstrapAdmin() && uid != request.auth.uid;
+    }
+
+    // -------------------------------------------------------------------------
+    // Company Workspace Root + Subcollections
+    // -------------------------------------------------------------------------
+    match /workspaces/{workspaceId} {
+      allow get: if isValidId(workspaceId) && (isAdmin() || isWorkspaceMember(workspaceId));
+      allow list: if isVerifiedUser() && (isAdmin() || existing().ownerUid == request.auth.uid);
+      allow create: if isValidId(workspaceId) &&
+        isAdmin() &&
+        isValidWorkspace(incoming(), workspaceId) &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(workspaceId) &&
+        isValidWorkspace(incoming(), workspaceId) &&
+        isWorkspaceAdmin(workspaceId) &&
+        incoming().id == existing().id &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          // Action: Update Opening Balance
+          incoming().diff(existing()).affectedKeys().hasOnly(['openingBalance', 'updatedAt']) ||
+          // Action: Update Locked Months
+          incoming().diff(existing()).affectedKeys().hasOnly(['lockedMonths', 'updatedAt']) ||
+          // Action: Mark Seeded / Full Reset
+          incoming().diff(existing()).affectedKeys().hasOnly(['openingBalance', 'lockedMonths', 'seeded', 'updatedAt'])
+        );
+      allow delete: if false;
+
+      // Workspace Authorized Members (Contains Email PII -> Admin or Self Only)
+      match /members/{uid} {
+        allow get: if isValidId(workspaceId) && isValidId(uid) &&
+          workspaceExists(workspaceId) &&
+          (isOwner(uid) || isWorkspaceAdmin(workspaceId));
+        allow list: if isValidId(workspaceId) &&
+          isWorkspaceAdmin(workspaceId) &&
+          existing().workspaceId == workspaceId;
+        allow create: if isValidId(workspaceId) && isValidId(uid) &&
+          isValidWorkspaceMember(incoming(), workspaceId, uid) &&
+          workspaceExistsOrCreating(workspaceId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          (
+            (isWorkspaceAdminForCreate(workspaceId) && incoming().ownerUid == request.auth.uid) ||
+            (
+              isOwner(uid) &&
+              'inviteId' in incoming() &&
+              isValidId(incoming().inviteId) &&
+              incoming().ownerUid == request.auth.uid &&
+              incoming().email.lower() == request.auth.token.email.lower() &&
+              exists(/databases/$(database)/documents/workspaces/$(workspaceId)/invites/$(incoming().inviteId)) &&
+              get(/databases/$(database)/documents/workspaces/$(workspaceId)/invites/$(incoming().inviteId)).data.email.lower() == request.auth.token.email.lower() &&
+              incoming().role == get(/databases/$(database)/documents/workspaces/$(workspaceId)/invites/$(incoming().inviteId)).data.role
+            )
+          );
+        allow update: if isValidId(workspaceId) && isValidId(uid) &&
+          isValidWorkspaceMember(incoming(), workspaceId, uid) &&
+          isWorkspaceAdmin(workspaceId) &&
+          incoming().uid == existing().uid &&
+          incoming().workspaceId == existing().workspaceId &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'linkedAccountId', 'updatedAt']);
+        allow delete: if isValidId(workspaceId) && isValidId(uid) &&
+          isWorkspaceAdmin(workspaceId) && uid != request.auth.uid;
+      }
+
+      // Workspace Google Email Invites (PII Isolated)
+      match /invites/{inviteId} {
+        allow get: if isValidId(workspaceId) && isValidId(inviteId) &&
+          workspaceExists(workspaceId) &&
+          (isWorkspaceAdmin(workspaceId) || (isVerifiedUser() && existing().email.lower() == request.auth.token.email.lower()));
+        allow list: if isValidId(workspaceId) &&
+          workspaceExists(workspaceId) &&
+          existing().workspaceId == workspaceId &&
+          (isWorkspaceAdmin(workspaceId) || (isVerifiedUser() && existing().email == request.auth.token.email.lower()));
+        allow create: if isValidId(workspaceId) && isValidId(inviteId) &&
+          isWorkspaceAdmin(workspaceId) &&
+          isValidWorkspaceInvite(incoming(), workspaceId, inviteId) &&
+          incoming().ownerUid == request.auth.uid &&
+          incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(workspaceId) && isValidId(inviteId) && isWorkspaceAdmin(workspaceId);
+      }
+
+      // Company Ledger Account Holders (Non-PII)
+      match /accounts/{accountId} {
+        allow get: if isValidId(workspaceId) && isValidId(accountId) &&
+          isWorkspaceMember(workspaceId) && existing().workspaceId == workspaceId;
+        allow list: if isValidId(workspaceId) &&
+          isWorkspaceMember(workspaceId) && existing().workspaceId == workspaceId;
+        allow create: if isValidId(workspaceId) && isValidId(accountId) &&
+          isWorkspaceAdminForCreate(workspaceId) &&
+          isValidCompanyAccount(incoming(), workspaceId, accountId) &&
+          incoming().ownerUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(workspaceId) && isValidId(accountId) &&
+          isValidCompanyAccount(incoming(), workspaceId, accountId) &&
+          isWorkspaceAdmin(workspaceId) &&
+          incoming().id == existing().id &&
+          incoming().workspaceId == existing().workspaceId &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'designation', 'role', 'updatedAt']);
+        allow delete: if false;
+      }
+
+      // Isolated Account Emails (PII - Admin Read/Write Only)
+      match /accountContacts/{accountId} {
+        allow get: if isValidId(workspaceId) && isValidId(accountId) &&
+          isWorkspaceAdmin(workspaceId) && existing().workspaceId == workspaceId;
+        allow list: if isValidId(workspaceId) &&
+          isWorkspaceAdmin(workspaceId) && existing().workspaceId == workspaceId;
+        allow create: if isValidId(workspaceId) && isValidId(accountId) &&
+          isWorkspaceAdminForCreate(workspaceId) &&
+          isValidAccountContact(incoming(), workspaceId, accountId) &&
+          (
+            exists(/databases/$(database)/documents/workspaces/$(workspaceId)/accounts/$(accountId)) ||
+            existsAfter(/databases/$(database)/documents/workspaces/$(workspaceId)/accounts/$(accountId))
+          ) &&
+          incoming().ownerUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(workspaceId) && isValidId(accountId) &&
+          isValidAccountContact(incoming(), workspaceId, accountId) &&
+          isWorkspaceAdmin(workspaceId) &&
+          incoming().accountId == existing().accountId &&
+          incoming().workspaceId == existing().workspaceId &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt']);
+        allow delete: if false;
+      }
+
+      // Double-Entry Ledger Vouchers & Transactions
+      match /transactions/{txId} {
+        allow get: if isValidId(workspaceId) && isValidId(txId) &&
+          isWorkspaceMember(workspaceId) && existing().workspaceId == workspaceId;
+        allow list: if isValidId(workspaceId) &&
+          isWorkspaceMember(workspaceId) && existing().workspaceId == workspaceId;
+        allow create: if isValidId(workspaceId) && isValidId(txId) &&
+          isWorkspaceAdmin(workspaceId) &&
+          isValidTransaction(incoming(), workspaceId, txId) &&
+          (
+            exists(/databases/$(database)/documents/workspaces/$(workspaceId)/accounts/$(incoming().accountId)) ||
+            existsAfter(/databases/$(database)/documents/workspaces/$(workspaceId)/accounts/$(incoming().accountId))
+          ) &&
+          isMonthUnlocked(workspaceId, incoming().date) &&
+          incoming().ownerUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(workspaceId) && isValidId(txId) &&
+          isValidTransaction(incoming(), workspaceId, txId) &&
+          isWorkspaceAdmin(workspaceId) &&
+          incoming().id == existing().id &&
+          incoming().workspaceId == existing().workspaceId &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAtIso == existing().createdAtIso &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            // Action: Bank Reconciliation (BRS) toggle
+            (existing().paymentMode != 'Cash' && incoming().diff(existing()).affectedKeys().hasOnly(['reconciled', 'reconciledDate', 'updatedAt'])) ||
+            // Action: Admin correction in unlocked month
+            (isMonthUnlocked(workspaceId, existing().date) && isMonthUnlocked(workspaceId, incoming().date) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['category', 'payee', 'description', 'invoiceNumber', 'partyGstin', 'updatedAt']))
+          );
+        allow delete: if isValidId(workspaceId) && isValidId(txId) &&
+          isWorkspaceAdmin(workspaceId) &&
+          isMonthUnlocked(workspaceId, existing().date);
+      }
+
+      // Vendor Bills & Client Receivable Invoices
+      match /bills/{billId} {
+        allow get: if isValidId(workspaceId) && isValidId(billId) &&
+          isWorkspaceMember(workspaceId) && existing().workspaceId == workspaceId;
+        allow list: if isValidId(workspaceId) &&
+          isWorkspaceMember(workspaceId) && existing().workspaceId == workspaceId;
+        allow create: if isValidId(workspaceId) && isValidId(billId) &&
+          isWorkspaceAdmin(workspaceId) &&
+          isValidBill(incoming(), workspaceId, billId) &&
+          incoming().paidAmount == 0 &&
+          incoming().ownerUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(workspaceId) && isValidId(billId) &&
+          isValidBill(incoming(), workspaceId, billId) &&
+          isWorkspaceAdmin(workspaceId) &&
+          incoming().id == existing().id &&
+          incoming().workspaceId == existing().workspaceId &&
+          incoming().kind == existing().kind &&
+          incoming().totalAmount == existing().totalAmount &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAtIso == existing().createdAtIso &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            // Action: Settle / Pay installment (blocked once terminal Paid unless admin override)
+            (existing().status != 'Paid' &&
+              incoming().paidAmount >= existing().paidAmount &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['paidAmount', 'status', 'updatedAt'])) ||
+            // Action: Admin notes update
+            incoming().diff(existing()).affectedKeys().hasOnly(['notes', 'updatedAt'])
+          );
+        allow delete: if isValidId(workspaceId) && isValidId(billId) &&
+          isWorkspaceAdmin(workspaceId);
+      }
+
+      // One-Time Locked Salaries (initialSalary immutable forever)
+      match /salaries/{salaryId} {
+        allow get: if isValidId(workspaceId) && isValidId(salaryId) &&
+          isWorkspaceMember(workspaceId) && existing().workspaceId == workspaceId;
+        allow list: if isValidId(workspaceId) &&
+          isWorkspaceMember(workspaceId) && existing().workspaceId == workspaceId;
+        allow create: if isValidId(workspaceId) && isValidId(salaryId) &&
+          isWorkspaceAdminForCreate(workspaceId) &&
+          isValidSalary(incoming(), workspaceId, salaryId) &&
+          incoming().revisions.size() == 0 &&
+          incoming().currentSalary == incoming().initialSalary &&
+          incoming().ownerUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(workspaceId) && isValidId(salaryId) &&
+          isValidSalary(incoming(), workspaceId, salaryId) &&
+          isWorkspaceAdmin(workspaceId) &&
+          incoming().id == existing().id &&
+          incoming().workspaceId == existing().workspaceId &&
+          incoming().employeeName == existing().employeeName &&
+          incoming().initialSalary == existing().initialSalary &&
+          incoming().isLocked == true &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().createdAtIso == existing().createdAtIso &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            // Action: Formal Upgrade / Revise Salary (+/-)
+            (incoming().revisions.size() == existing().revisions.size() + 1 &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['currentSalary', 'revisions', 'updatedAt'])) ||
+            // Action: Reset account salary back to initialSalary (0) on ledger reset
+            (existing().initialSalary == 0 && incoming().currentSalary == 0 && incoming().revisions.size() == 0 &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['currentSalary', 'revisions', 'updatedAt']))
+          );
+        allow delete: if isValidId(workspaceId) && isValidId(salaryId) &&
+          isWorkspaceAdmin(workspaceId) && !('linkedAccountId' in existing());
+      }
+
+      // Immutable Append-Only Audit Logs
+      match /auditLogs/{logId} {
+        allow get: if isValidId(workspaceId) && isValidId(logId) &&
+          isWorkspaceMember(workspaceId) && existing().workspaceId == workspaceId;
+        allow list: if isValidId(workspaceId) &&
+          isWorkspaceMember(workspaceId) && existing().workspaceId == workspaceId;
+        allow create: if isValidId(workspaceId) && isValidId(logId) &&
+          isWorkspaceAdmin(workspaceId) &&
+          isValidAuditLog(incoming(), workspaceId, logId) &&
+          incoming().ownerUid == request.auth.uid &&
+          incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if false;
+      }
+    }
+  }
+}

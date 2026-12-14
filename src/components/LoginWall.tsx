@@ -1,370 +1,188 @@
-import React, { useState } from 'react';
-import { Compass, Eye, EyeOff, KeyRound, Lock, ShieldCheck, UserCheck } from 'lucide-react';
-import type { AccountHolder } from '../lib/types.ts';
+import { useState } from 'react';
+import { Lock, LogOut, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { FIXED_ACCOUNT_HOLDERS } from '../lib/seedData.ts';
+import { AtlasLogo } from './AtlasLogo.tsx';
 
 interface LoginWallProps {
-  initialized: boolean;
-  accounts: AccountHolder[];
-  onAuthenticated: (token: string, user: AccountHolder) => void;
+  signedInEmail?: string | null;
+  accessReason?: string | null;
+  authError?: string | null;
+  loading?: boolean;
+  onGoogleSignIn: () => Promise<void>;
+  onSignOut: () => Promise<void>;
 }
 
-export function LoginWall({ initialized, accounts, onAuthenticated }: LoginWallProps) {
-  const [identifier, setIdentifier] = useState(accounts[0]?.username ?? 'nitin');
-  const [pin, setPin] = useState('');
-  const [showPin, setShowPin] = useState(false);
+export function LoginWall({
+  signedInEmail,
+  accessReason,
+  authError,
+  loading,
+  onGoogleSignIn,
+  onSignOut,
+}: LoginWallProps) {
+  const [signingIn, setSigningIn] = useState(false);
+  const [previewMemberId, setPreviewMemberId] = useState<string>(FIXED_ACCOUNT_HOLDERS[0].id);
 
-  const [adminPin, setAdminPin] = useState('');
-  const [memberPin, setMemberPin] = useState('');
-  const [showSetupPins, setShowSetupPins] = useState(false);
-
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const selectedAccount = accounts.find(
-    (a) =>
-      a.username.toLowerCase() === identifier.trim().toLowerCase() ||
-      a.email.toLowerCase() === identifier.trim().toLowerCase() ||
-      a.name.toLowerCase() === identifier.trim().toLowerCase(),
-  );
-
-  async function handleLoginSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    setError(null);
-
-    if (!identifier.trim()) {
-      setError('Select an account or enter your username/email.');
-      return;
-    }
-    if (!/^\d{4}$/.test(pin.trim())) {
-      setError('Enter your 4-digit numeric PIN.');
-      return;
-    }
-
-    setIsSubmitting(true);
+  async function handleSignInClick() {
+    setSigningIn(true);
     try {
-      const res = await fetch('/api/auth/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ identifier: identifier.trim(), pin: pin.trim() }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error ?? 'Authentication failed. Check your username and 4-digit PIN.');
-        return;
-      }
-      onAuthenticated(data.token, data.user);
-    } catch {
-      setError('Unable to reach the Atlas Trails server. Please try again.');
+      await onGoogleSignIn();
     } finally {
-      setIsSubmitting(false);
+      setSigningIn(false);
     }
   }
 
-  async function handleBootstrapSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    setError(null);
-
-    if (!/^\d{4}$/.test(adminPin.trim())) {
-      setError('Admin 4-digit PIN for Nitin must be exactly 4 digits.');
-      return;
-    }
-    if (!/^\d{4}$/.test(memberPin.trim())) {
-      setError('Initial 4-digit PIN for Rahul, Ritika, and Amit must be exactly 4 digits.');
-      return;
-    }
-
-    setIsSubmitting(true);
-    try {
-      const res = await fetch('/api/auth/bootstrap', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          adminPin: adminPin.trim(),
-          memberPin: memberPin.trim(),
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error ?? 'Could not activate workspace access.');
-        return;
-      }
-      onAuthenticated(data.token, data.user);
-    } catch {
-      setError('Unable to reach the Atlas Trails server. Please try again.');
-    } finally {
-      setIsSubmitting(false);
-    }
-  }
+  const isRestrictedUser = Boolean(signedInEmail && accessReason);
+  const previewMember =
+    FIXED_ACCOUNT_HOLDERS.find((m) => m.id === previewMemberId) ?? FIXED_ACCOUNT_HOLDERS[0];
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 grid lg:grid-cols-12">
-      <aside className="lg:col-span-5 bg-slate-900 border-b lg:border-b-0 lg:border-r border-slate-800 p-8 sm:p-10 lg:p-12 flex flex-col justify-between gap-10">
-        <div className="space-y-8">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-lg bg-emerald-600 flex items-center justify-center text-white shrink-0">
-              <Compass className="w-5 h-5" aria-hidden="true" />
+    <div className="min-h-screen bg-[#F5ECE0] text-[#2C1A15] flex flex-col items-center justify-center p-4 sm:p-8">
+      <div className="w-full max-w-[460px] space-y-6">
+        {/* Centered Boutique Card */}
+        <div className="bg-[#FFFDF9] border border-[#E4D5C3] rounded-2xl shadow-atlas p-6 sm:p-9 space-y-6">
+          <div className="text-center space-y-2 pb-5 border-b border-[#E4D5C3]/80">
+            <div className="flex justify-center">
+              <AtlasLogo size="lg" />
             </div>
-            <div>
-              <span className="font-display text-xl font-bold tracking-tight text-white block">
-                Atlas Trails
-              </span>
-              <span className="text-xs text-slate-400">
-                Financial Accounting &amp; Expense Portal
-              </span>
-            </div>
-          </div>
-
-          <div className="space-y-3 max-w-md">
-            <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-white [text-wrap:balance]">
-              Company ledger &amp; cash control
-            </h1>
-            <p className="text-sm sm:text-base text-slate-300 leading-relaxed">
-              Manage receivables and payables across Nitin, Rahul, Ritika, and Amit, track locked monthly payroll, and audit UPI, NetBanking, and Cash expenses.
+            <p className="text-xs font-medium tracking-wide uppercase text-[#8E352E]">
+              Company Ledger &amp; Expense Control
             </p>
           </div>
 
-          <div className="border-t border-slate-800 pt-6 space-y-3">
-            <div className="flex items-center justify-between text-xs font-medium text-slate-400">
-              <span>Authorized Company Accounts</span>
-              <span className="font-mono tabular-nums">{accounts.length} Fixed Accounts</span>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2.5">
-              {accounts.map((acc) => (
-                <div
-                  key={acc.id}
-                  className="flex items-center justify-between py-2.5 px-3.5 rounded-lg bg-slate-950/60 border border-slate-800/80 text-sm"
-                >
-                  <div className="min-w-0">
-                    <div className="font-medium text-slate-100 truncate">{acc.name}</div>
-                    <div className="text-xs text-slate-400 truncate">
-                      {acc.designation} · {acc.email}
-                    </div>
-                  </div>
-                  <span className="text-xs font-medium text-slate-300 shrink-0 ml-3">
-                    {acc.role === 'admin' ? 'Admin' : 'Account Holder'}
-                  </span>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2.5 text-xs text-slate-400 border-t border-slate-800 pt-5">
-          <Lock className="w-4 h-4 text-emerald-500 shrink-0" aria-hidden="true" />
-          <span>Authorized accounts only · Public sign-ups disabled</span>
-        </div>
-      </aside>
-
-      <main className="lg:col-span-7 bg-slate-50 text-slate-900 flex items-center justify-center p-6 sm:p-10 lg:p-14">
-        <div className="w-full max-w-md bg-white border border-slate-200 rounded-xl p-6 sm:p-8 shadow-sm">
-          {!initialized ? (
-            <form onSubmit={handleBootstrapSubmit} className="space-y-6" noValidate>
+          {isRestrictedUser ? (
+            <div className="space-y-5">
               <div className="space-y-2">
-                <div className="flex items-center gap-2 text-emerald-700 text-xs font-semibold">
-                  <ShieldCheck className="w-4 h-4" aria-hidden="true" />
-                  <span>First-Run Vault Activation</span>
+                <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#FEF5E7] border border-[#F3DCB8] text-[#B4690E] text-xs font-semibold">
+                  <ShieldAlert className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Workspace Authorization Required</span>
                 </div>
-                <h2 className="font-display text-2xl font-bold text-slate-900">
-                  Set Account Access PINs
-                </h2>
-                <p className="text-sm text-slate-600 leading-relaxed">
-                  Configure the 4-digit Admin PIN for <strong className="font-semibold text-slate-900">Nitin</strong> and an initial 4-digit PIN for <strong className="font-semibold text-slate-900">Rahul, Ritika, and Amit</strong>.
+                <h1 className="font-serif text-2xl font-semibold text-[#2C1A15] [text-wrap:balance]">
+                  Verify your team access
+                </h1>
+                <p className="text-sm text-[#6E5649] leading-relaxed">
+                  Signed in as <strong className="font-semibold text-[#2C1A15]">{signedInEmail}</strong>, which is not yet authorized in the Atlas Trails workspace.
                 </p>
               </div>
 
-              {error && (
-                <div
-                  role="alert"
-                  className="p-3 rounded-lg bg-red-50 border border-red-200 text-sm text-red-700"
-                >
-                  {error}
+              {accessReason && (
+                <div className="p-3.5 rounded-xl bg-[#FEF5E7] border border-[#F3DCB8] text-xs text-[#8E352E] leading-relaxed">
+                  {accessReason}
                 </div>
               )}
 
-              <div className="space-y-4">
-                <div>
-                  <label
-                    htmlFor="setup-admin-pin"
-                    className="block text-sm font-medium text-slate-800 mb-1.5"
-                  >
-                    Admin 4-Digit PIN (Nitin)
-                  </label>
-                  <input
-                    id="setup-admin-pin"
-                    type={showSetupPins ? 'text' : 'password'}
-                    inputMode="numeric"
-                    maxLength={4}
-                    autoComplete="new-password"
-                    value={adminPin}
-                    onChange={(e) => setAdminPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                    placeholder="e.g. 2408"
-                    className="w-full h-11 px-3.5 rounded-lg border border-slate-300 bg-white font-mono text-base tracking-[0.35em] placeholder:tracking-normal placeholder:text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-600 focus:border-emerald-600"
-                    required
-                  />
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="setup-member-pin"
-                    className="block text-sm font-medium text-slate-800 mb-1.5"
-                  >
-                    Initial 4-Digit PIN (Rahul, Ritika, Amit)
-                  </label>
-                  <input
-                    id="setup-member-pin"
-                    type={showSetupPins ? 'text' : 'password'}
-                    inputMode="numeric"
-                    maxLength={4}
-                    autoComplete="new-password"
-                    value={memberPin}
-                    onChange={(e) => setMemberPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                    placeholder="e.g. 1122"
-                    className="w-full h-11 px-3.5 rounded-lg border border-slate-300 bg-white font-mono text-base tracking-[0.35em] placeholder:tracking-normal placeholder:text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-600 focus:border-emerald-600"
-                    required
-                  />
-                </div>
-
-                <label className="flex items-center gap-2 text-xs text-slate-600 cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={showSetupPins}
-                    onChange={(e) => setShowSetupPins(e.target.checked)}
-                    className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-600"
-                  />
-                  <span>Show PIN digits while setting up</span>
-                </label>
+              <div className="flex flex-col gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => void handleSignInClick()}
+                  disabled={signingIn || loading}
+                  className="w-full h-11 px-4 rounded-xl bg-[#C45D28] hover:bg-[#A84B1D] disabled:opacity-60 text-[#FFFDF9] text-sm font-semibold transition-colors cursor-pointer"
+                >
+                  Switch Google Account
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void onSignOut()}
+                  className="w-full h-10 px-4 rounded-xl border border-[#E4D5C3] bg-[#FFFDF9] hover:bg-[#F5ECE0] text-[#2C1A15] text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Sign Out</span>
+                </button>
               </div>
-
-              <button
-                type="submit"
-                disabled={isSubmitting}
-                className="w-full h-11 px-4 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-sm font-semibold transition-colors flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <KeyRound className="w-4 h-4" aria-hidden="true" />
-                <span>{isSubmitting ? 'Activating Vault...' : 'Activate & Enter Dashboard'}</span>
-              </button>
-            </form>
+            </div>
           ) : (
-            <form onSubmit={handleLoginSubmit} className="space-y-6" noValidate>
-              <div className="space-y-1.5">
-                <div className="flex items-center gap-2 text-emerald-700 text-xs font-semibold">
-                  <UserCheck className="w-4 h-4" aria-hidden="true" />
-                  <span>Authorized Member Sign-In</span>
-                </div>
-                <h2 className="font-display text-2xl font-bold text-slate-900">
-                  Sign in to Atlas Trails
-                </h2>
-                <p className="text-sm text-slate-600">
-                  Select your account or enter your email and 4-digit PIN.
+            <div className="space-y-5">
+              <div className="space-y-1.5 text-center">
+                <h1 className="font-serif text-2xl font-semibold text-[#2C1A15] [text-wrap:balance]">
+                  Welcome back to your ledger
+                </h1>
+                <p className="text-xs sm:text-sm text-[#6E5649] leading-relaxed">
+                  Manage Lena-Dena settlements, trip expenses, GST bills, and monthly payroll across the company team.
                 </p>
               </div>
 
-              <div className="space-y-2">
-                <span className="block text-xs font-medium text-slate-500">
-                  Quick Select Account
+              {/* Member Selector Pills */}
+              <div className="space-y-2.5">
+                <span className="block text-[11px] font-semibold uppercase tracking-wider text-[#6E5649] text-center">
+                  Company Account Holders
                 </span>
-                <div className="grid grid-cols-4 gap-2">
-                  {accounts.map((acc) => {
-                    const isActive = selectedAccount?.id === acc.id;
+                <div className="grid grid-cols-4 gap-1.5" role="group" aria-label="Company member accounts">
+                  {FIXED_ACCOUNT_HOLDERS.map((member) => {
+                    const active = member.id === previewMemberId;
                     return (
                       <button
-                        key={acc.id}
+                        key={member.id}
                         type="button"
-                        onClick={() => {
-                          setIdentifier(acc.username);
-                          setError(null);
-                        }}
-                        className={`px-3 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer border ${
-                          isActive
-                            ? 'bg-slate-900 text-white border-slate-900'
-                            : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                        onClick={() => setPreviewMemberId(member.id)}
+                        className={`h-10 rounded-xl text-xs font-semibold transition-colors cursor-pointer border flex items-center justify-center gap-1.5 ${
+                          active
+                            ? 'bg-[#8E352E] text-[#FFFDF9] border-[#8E352E]'
+                            : 'bg-[#F5ECE0]/70 text-[#2C1A15] border-[#E4D5C3] hover:bg-[#F5ECE0]'
                         }`}
                       >
-                        {acc.name}
+                        <span>{member.name}</span>
                       </button>
                     );
                   })}
                 </div>
+                <div className="px-3.5 py-2.5 rounded-xl bg-[#F5ECE0]/60 border border-[#E4D5C3] flex items-center justify-between text-xs">
+                  <div className="min-w-0">
+                    <span className="font-semibold text-[#2C1A15] block truncate">
+                      {previewMember.name}
+                    </span>
+                    <span className="text-[11px] text-[#6E5649] block truncate">
+                      {previewMember.designation}
+                    </span>
+                  </div>
+                  <span
+                    className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold shrink-0 ${
+                      previewMember.role === 'admin'
+                        ? 'bg-[#EAF4EC] text-[#2E6F40] border border-[#C8E2CE]'
+                        : 'bg-[#FFFDF9] text-[#6E5649] border border-[#E4D5C3]'
+                    }`}
+                  >
+                    {previewMember.role === 'admin' ? 'Admin' : 'Member'}
+                  </span>
+                </div>
               </div>
 
-              {error && (
+              {authError && (
                 <div
                   role="alert"
-                  className="p-3 rounded-lg bg-red-50 border border-red-200 text-sm text-red-700"
+                  className="p-3 rounded-xl bg-[#FBEAEA] border border-[#F0C8C8] text-xs font-medium text-[#9E2A2B]"
                 >
-                  {error}
+                  {authError}
                 </div>
               )}
 
-              <div className="space-y-4">
-                <div>
-                  <label
-                    htmlFor="login-identifier"
-                    className="block text-sm font-medium text-slate-800 mb-1.5"
-                  >
-                    Username or Email
-                  </label>
-                  <input
-                    id="login-identifier"
-                    type="text"
-                    autoComplete="username"
-                    value={identifier}
-                    onChange={(e) => setIdentifier(e.target.value)}
-                    placeholder="e.g. nitin or rahul@atlastrails.in"
-                    className="w-full h-11 px-3.5 rounded-lg border border-slate-300 bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-600 focus:border-emerald-600"
-                    required
-                  />
-                  {selectedAccount && (
-                    <p className="mt-1.5 text-xs text-slate-500">
-                      {selectedAccount.name} · {selectedAccount.designation}
-                    </p>
-                  )}
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="login-pin"
-                    className="block text-sm font-medium text-slate-800 mb-1.5"
-                  >
-                    4-Digit PIN
-                  </label>
-                  <div className="relative">
-                    <input
-                      id="login-pin"
-                      type={showPin ? 'text' : 'password'}
-                      inputMode="numeric"
-                      maxLength={4}
-                      autoComplete="current-password"
-                      value={pin}
-                      onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                      placeholder="••••"
-                      className="w-full h-11 pl-3.5 pr-11 rounded-lg border border-slate-300 bg-white font-mono text-base tracking-[0.35em] placeholder:tracking-normal text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-600 focus:border-emerald-600"
-                      required
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowPin((prev) => !prev)}
-                      aria-label={showPin ? 'Hide PIN' : 'Show PIN'}
-                      className="absolute right-2 top-1/2 -translate-y-1/2 p-2 text-slate-500 hover:text-slate-800 cursor-pointer"
-                    >
-                      {showPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
-                </div>
-              </div>
-
               <button
-                type="submit"
-                disabled={isSubmitting}
-                className="w-full h-11 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-sm font-semibold transition-colors flex items-center justify-center gap-2 cursor-pointer"
+                type="button"
+                onClick={() => void handleSignInClick()}
+                disabled={signingIn || loading}
+                className="w-full h-12 px-4 rounded-xl bg-[#C45D28] hover:bg-[#A84B1D] disabled:opacity-60 text-[#FFFDF9] text-sm font-semibold transition-colors flex items-center justify-center gap-2.5 cursor-pointer shadow-xs"
               >
-                <Lock className="w-4 h-4" aria-hidden="true" />
-                <span>{isSubmitting ? 'Verifying PIN...' : 'Sign In to Atlas Trails'}</span>
+                <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                  <path
+                    fill="currentColor"
+                    d="M21.35 11.1h-9.17v2.73h6.51c-.33 3.81-3.5 5.44-6.5 5.44C8.36 19.27 5 16.25 5 12c0-4.1 3.2-7.27 7.2-7.27c3.09 0 4.9 1.97 4.9 1.97L19 4.72S16.56 2 12.1 2C6.42 2 2.03 6.8 2.03 12c0 5.05 4.13 10 10.22 10c5.35 0 9.25-3.67 9.25-9.09c0-1.15-.15-1.81-.15-1.81Z"
+                  />
+                </svg>
+                <span>{signingIn || loading ? 'Verifying Workspace...' : 'Continue with Google'}</span>
               </button>
-            </form>
+
+              <div className="pt-3 border-t border-[#E4D5C3]/70 flex items-center justify-center gap-2 text-[11px] text-[#6E5649]">
+                <ShieldCheck className="w-3.5 h-3.5 text-[#2E6F40] shrink-0" aria-hidden="true" />
+                <span>Authorized team members only · Public sign-ups disabled</span>
+              </div>
+            </div>
           )}
         </div>
-      </main>
+
+        <p className="text-[11px] text-[#6E5649] text-center flex items-center justify-center gap-1.5">
+          <Lock className="w-3 h-3 text-[#8E352E]" aria-hidden="true" />
+          <span>Synced with Firebase Authentication &amp; Cloud Firestore</span>
+        </p>
+      </div>
     </div>
   );
 }

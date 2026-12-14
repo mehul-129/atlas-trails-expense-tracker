@@ -1,6 +1,6 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Download, FileSpreadsheet, Sparkles, Upload } from 'lucide-react';
-import type { AiAction, AtlasStoreSnapshot } from '../lib/aiActions.ts';
+import type { AiAction } from '../lib/aiActions.ts';
 import {
   downloadSampleExcelTemplate,
   exportAllDataToExcel,
@@ -11,9 +11,12 @@ import {
   guessColumnMapping,
   mapAndValidateExcelRows,
 } from '../lib/finance.ts';
+import { applyAiActionsToDb, bulkCreateTransactionsInDb } from '../lib/firestoreStore.ts';
 import type {
   AccountHolder,
   AccountLedgerSummary,
+  AuditLogEntry,
+  BillRecord,
   ExcelColumnMapping,
   ExcelTargetField,
   LedgerEntryType,
@@ -43,12 +46,14 @@ interface AiExcelPreview {
 interface ExcelSyncViewProps {
   accounts: AccountHolder[];
   currentUser: AccountHolder;
+  ownerUid: string;
+  openingBalance: number;
   transactions: LedgerTransaction[];
+  bills: BillRecord[];
+  auditLogs: AuditLogEntry[];
+  lockedMonths: string[];
   accountSummaries: AccountLedgerSummary[];
   salaries: SalaryRecord[];
-  token: string;
-  onImported: (imported: LedgerTransaction[]) => void;
-  onStoreUpdated: (nextStore: AtlasStoreSnapshot) => void;
 }
 
 const MAPPING_FIELDS: { key: ExcelTargetField; label: string; hint: string }[] = [
@@ -65,12 +70,14 @@ const MAPPING_FIELDS: { key: ExcelTargetField; label: string; hint: string }[] =
 export function ExcelSyncView({
   accounts,
   currentUser,
+  ownerUid,
+  openingBalance,
   transactions,
+  bills,
+  auditLogs,
+  lockedMonths,
   accountSummaries,
   salaries,
-  token,
-  onImported,
-  onStoreUpdated,
 }: ExcelSyncViewProps) {
   const isAdmin = currentUser.role === 'admin';
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -148,14 +155,22 @@ export function ExcelSyncView({
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-          'X-Atlas-Account': token,
+          'X-Atlas-Account': currentUser.id,
         },
         body: JSON.stringify({
           fileName,
           headers,
           rows: rawRows,
-          autoApply,
+          autoApply: false,
+          stateless: true,
+          actor: currentUser,
+          store: {
+            accounts,
+            openingBalance,
+            transactions,
+            salaries,
+            lockedMonths,
+          },
         }),
       });
       const data = await res.json();
@@ -164,31 +179,71 @@ export function ExcelSyncView({
         return;
       }
 
-      if (data.autoApplied && data.store) {
-        onStoreUpdated(data.store);
+      const preview: AiExcelPreview = {
+        sheetSummary: data.sheetSummary ?? `Analyzed ${rawRows.length} rows.`,
+        newAccounts: Array.isArray(data.newAccounts) ? data.newAccounts : [],
+        rows: Array.isArray(data.rows) ? data.rows : [],
+        skippedRows: Array.isArray(data.skippedRows) ? data.skippedRows : [],
+      };
+
+      if (autoApply && (preview.newAccounts.length > 0 || preview.rows.length > 0)) {
+        const actions: AiAction[] = [
+          ...preview.newAccounts.map((acc) => ({
+            kind: 'create_account' as const,
+            name: acc.name,
+            designation: acc.designation,
+            role: acc.role,
+            initialSalary: 0,
+          })),
+          ...preview.rows.map((row) => ({
+            kind: 'create_transaction' as const,
+            date: row.date,
+            accountName: row.accountName,
+            type: row.type,
+            category: row.category,
+            payee: row.payee,
+            amount: row.amount,
+            paymentMode: row.paymentMode,
+            description: row.description,
+            isAdjustment: row.isAdjustment,
+          })),
+        ];
+
+        const exec = await applyAiActionsToDb({
+          ownerUid,
+          actor: currentUser,
+          current: {
+            accounts,
+            openingBalance,
+            transactions,
+            salaries,
+            lockedMonths,
+          },
+          actions,
+          auditActionLabel: 'AI Excel Import',
+        });
+
         setFileName('');
         setHeaders([]);
         setRawRows([]);
         setAiPreview(null);
         setStatusMessage({
           type: 'ok',
-          text: `${data.sheetSummary} Applied ${Array.isArray(data.applied) ? data.applied.length : data.rows?.length ?? 0} updates automatically.`,
+          text: `${preview.sheetSummary} Saved ${exec.applied.length} updates to Firestore.`,
         });
         return;
       }
 
-      setAiPreview({
-        sheetSummary: data.sheetSummary ?? `Analyzed ${rawRows.length} rows.`,
-        newAccounts: Array.isArray(data.newAccounts) ? data.newAccounts : [],
-        rows: Array.isArray(data.rows) ? data.rows : [],
-        skippedRows: Array.isArray(data.skippedRows) ? data.skippedRows : [],
-      });
+      setAiPreview(preview);
       setStatusMessage({
         type: 'ok',
         text: `Smart AI understood "${fileName}". Review the interpreted rows below or apply them all.`,
       });
-    } catch {
-      setStatusMessage({ type: 'err', text: 'Network error while analyzing file with Smart AI.' });
+    } catch (err) {
+      setStatusMessage({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Network error while analyzing file with Smart AI.',
+      });
     } finally {
       setAiAnalyzing(false);
     }
@@ -221,34 +276,33 @@ export function ExcelSyncView({
         })),
       ];
 
-      const res = await fetch('/api/ai/apply', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-          'X-Atlas-Account': token,
+      const exec = await applyAiActionsToDb({
+        ownerUid,
+        actor: currentUser,
+        current: {
+          accounts,
+          openingBalance,
+          transactions,
+          salaries,
+          lockedMonths,
         },
-        body: JSON.stringify({ actions }),
+        actions,
+        auditActionLabel: 'AI Excel Import',
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setStatusMessage({ type: 'err', text: data.error ?? 'Could not apply Smart AI changes.' });
-        return;
-      }
-      if (data.store) {
-        onStoreUpdated(data.store);
-      }
-      const appliedCount = Array.isArray(data.applied) ? data.applied.length : actions.length;
+
       setFileName('');
       setHeaders([]);
       setRawRows([]);
       setAiPreview(null);
       setStatusMessage({
         type: 'ok',
-        text: `Smart AI applied ${appliedCount} accounting updates across accounts, ledgers, charts, and payment modes.`,
+        text: `Smart AI applied ${exec.applied.length} accounting updates across Firestore accounts, ledgers, charts, and Payment Modes.`,
       });
-    } catch {
-      setStatusMessage({ type: 'err', text: 'Network error while applying Smart AI sheet updates.' });
+    } catch (err) {
+      setStatusMessage({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Could not apply Smart AI changes.',
+      });
     } finally {
       setAiApplying(false);
     }
@@ -277,33 +331,26 @@ export function ExcelSyncView({
         description: r.normalized!.description,
       }));
 
-      const res = await fetch('/api/transactions/bulk', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-          'X-Atlas-Account': token,
-        },
-        body: JSON.stringify({ transactions: payload }),
+      const imported = await bulkCreateTransactionsInDb({
+        ownerUid,
+        actor: currentUser,
+        accounts,
+        existingTransactions: transactions,
+        lockedMonths,
+        rows: payload,
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setStatusMessage({ type: 'err', text: data.error ?? 'Import failed.' });
-        return;
-      }
 
-      onImported(data.transactions);
       setFileName('');
       setHeaders([]);
       setRawRows([]);
       setStatusMessage({
         type: 'ok',
-        text: `Auto-distributed ${data.importedCount} Excel row${data.importedCount === 1 ? '' : 's'} into company accounts, Profit/Cost charts, and Payment Modes breakdown.`,
+        text: `Auto-distributed ${imported.length} Excel row${imported.length === 1 ? '' : 's'} into Firestore company accounts, Profit/Cost charts, and Payment Modes breakdown.`,
       });
-    } catch {
+    } catch (err) {
       setStatusMessage({
         type: 'err',
-        text: 'Network error while importing spreadsheet rows.',
+        text: err instanceof Error ? err.message : 'Import failed.',
       });
     } finally {
       setImporting(false);
@@ -312,19 +359,20 @@ export function ExcelSyncView({
 
   return (
     <div className="space-y-6">
-      {/* Top Action Cards: Upload, Sample Template, Full Export */}
       <section className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        <div className="lg:col-span-2 bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-4">
+        <div className="lg:col-span-2 bg-[#FFFDF9] border border-[#E4D5C3] rounded-2xl shadow-atlas p-5 sm:p-6 space-y-4">
           <div className="flex items-start justify-between gap-4">
             <div>
-              <h2 className="font-display text-base font-bold text-slate-900">
+              <h2 className="font-serif text-lg font-semibold text-[#8E352E]">
                 Upload Excel / CSV &amp; Smart Column Mapping
               </h2>
-              <p className="text-xs text-slate-500 mt-0.5">
+              <p className="text-xs text-[#6E5649] mt-0.5">
                 Upload any .xlsx, .xls, or .csv sheet. Map your columns below and confirm to auto-update company accounts, charts, and Payment Modes.
               </p>
             </div>
-            <FileSpreadsheet className="w-6 h-6 text-emerald-600 shrink-0" aria-hidden="true" />
+            <span className="w-9 h-9 rounded-xl bg-[#C45D28]/10 text-[#C45D28] flex items-center justify-center shrink-0">
+              <FileSpreadsheet className="w-5 h-5" aria-hidden="true" />
+            </span>
           </div>
 
           {isAdmin && (
@@ -338,8 +386,8 @@ export function ExcelSyncView({
             />
           )}
 
-          <div className="border-2 border-dashed border-slate-300 rounded-xl p-6 text-center bg-slate-50/60 space-y-3">
-            <p className="text-xs text-slate-600">
+          <div className="border-2 border-dashed border-[#E4D5C3] rounded-2xl p-6 text-center bg-[#F5ECE0]/55 space-y-3">
+            <p className="text-xs text-[#6E5649]">
               {!isAdmin
                 ? 'View-only mode: Only Admins can upload and import spreadsheets.'
                 : fileName
@@ -351,7 +399,7 @@ export function ExcelSyncView({
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  className="h-9 px-4 rounded-lg bg-slate-900 hover:bg-slate-800 text-xs font-semibold text-white whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer"
+                  className="h-9 px-4 rounded-xl bg-[#C45D28] hover:bg-[#A84B1D] text-xs font-semibold text-[#FFFDF9] whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
                 >
                   <Upload className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>{fileName ? 'Select Another File' : 'Select Excel / CSV File'}</span>
@@ -361,9 +409,9 @@ export function ExcelSyncView({
               <button
                 type="button"
                 onClick={() => downloadSampleExcelTemplate()}
-                className="h-9 px-4 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer"
+                className="h-9 px-4 rounded-xl border border-[#E4D5C3] bg-[#FFFDF9] hover:bg-[#F5ECE0] text-xs font-semibold text-[#2C1A15] whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer"
               >
-                <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                <Download className="w-3.5 h-3.5 text-[#8E352E]" aria-hidden="true" />
                 <span>Download Sample Excel Template</span>
               </button>
 
@@ -373,7 +421,7 @@ export function ExcelSyncView({
                     type="button"
                     disabled={aiAnalyzing}
                     onClick={() => handleSmartAiExcel(false)}
-                    className="h-9 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-xs font-semibold text-white whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer"
+                    className="h-9 px-4 rounded-xl bg-[#8E352E] hover:bg-[#742A24] disabled:opacity-60 text-xs font-semibold text-[#FFFDF9] whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>{aiAnalyzing ? 'Smart AI Reading...' : 'Smart AI Analyze Sheet'}</span>
@@ -382,7 +430,7 @@ export function ExcelSyncView({
                     type="button"
                     disabled={aiAnalyzing}
                     onClick={() => handleSmartAiExcel(true)}
-                    className="h-9 px-4 rounded-lg border border-emerald-600 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-60 text-xs font-semibold text-emerald-800 whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer"
+                    className="h-9 px-4 rounded-xl border border-[#C45D28] bg-[#FFFDF9] hover:bg-[#F5ECE0] disabled:opacity-60 text-xs font-semibold text-[#C45D28] whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>{aiAnalyzing ? 'Working...' : 'AI Understand & Apply Automatically'}</span>
@@ -395,10 +443,10 @@ export function ExcelSyncView({
           {statusMessage && (
             <div
               role="status"
-              className={`p-3 rounded-lg border text-xs font-medium flex items-center gap-2 ${
+              className={`p-3 rounded-xl border text-xs font-medium flex items-center gap-2 ${
                 statusMessage.type === 'ok'
-                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                  : 'bg-red-50 border-red-200 text-red-700'
+                  ? 'bg-[#EAF4EC] border-[#C8E2CE] text-[#2E6F40]'
+                  : 'bg-[#FBEAEA] border-[#F0C8C8] text-[#9E2A2B]'
               }`}
             >
               {statusMessage.type === 'ok' ? (
@@ -411,46 +459,55 @@ export function ExcelSyncView({
           )}
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 flex flex-col justify-between gap-4">
+        <div className="bg-[#FFFDF9] border border-[#E4D5C3] rounded-2xl shadow-atlas p-5 sm:p-6 flex flex-col justify-between gap-4">
           <div className="space-y-2">
-            <h3 className="font-display text-base font-bold text-slate-900">
+            <h3 className="font-serif text-lg font-semibold text-[#8E352E]">
               Export All Accounting Data
             </h3>
-            <p className="text-xs text-slate-600 leading-relaxed">
-              Download a multi-sheet Excel workbook containing all transactions, company account receivables &amp; payables summaries, locked salaries, and revision history.
+            <p className="text-xs text-[#6E5649] leading-relaxed">
+              Download a full CA multi-sheet Excel pack containing Day Book, Trial Balance, P&amp;L, Balance Sheet, GST Summary, Bills, Payroll, and Audit Logs.
             </p>
           </div>
           <button
             type="button"
-            onClick={() => exportAllDataToExcel(transactions, accountSummaries, salaries)}
-            className="w-full h-10 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-xs font-semibold text-white whitespace-nowrap inline-flex items-center justify-center gap-1.5 cursor-pointer"
+            onClick={() =>
+              exportAllDataToExcel(
+                transactions,
+                accountSummaries,
+                salaries,
+                accounts,
+                openingBalance,
+                bills,
+                auditLogs,
+              )
+            }
+            className="w-full h-10 px-4 rounded-xl bg-[#8E352E] hover:bg-[#742A24] text-xs font-semibold text-[#FFFDF9] whitespace-nowrap inline-flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
           >
             <Download className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Export All Data to Excel</span>
+            <span>Export Full CA Excel Pack</span>
           </button>
         </div>
       </section>
 
-      {/* Smart AI Sheet Interpretation Preview */}
       {aiPreview && (
         <section
           aria-label="Smart AI Excel interpretation preview"
-          className="bg-white border border-emerald-200 rounded-xl p-5 sm:p-6 space-y-4"
+          className="bg-[#FFFDF9] border border-[#C45D28]/50 rounded-2xl shadow-atlas p-5 sm:p-6 space-y-4"
         >
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h3 className="font-display text-base font-bold text-slate-900 flex items-center gap-2">
-                <Sparkles className="w-4 h-4 text-emerald-600" aria-hidden="true" />
+              <h3 className="font-serif text-lg font-semibold text-[#8E352E] flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-[#C45D28]" aria-hidden="true" />
                 <span>Smart AI Interpretation · {fileName}</span>
               </h3>
-              <p className="text-xs text-slate-600 mt-0.5">{aiPreview.sheetSummary}</p>
+              <p className="text-xs text-[#6E5649] mt-0.5">{aiPreview.sheetSummary}</p>
             </div>
 
             <button
               type="button"
               disabled={aiApplying || (aiPreview.rows.length === 0 && aiPreview.newAccounts.length === 0)}
               onClick={handleApplyAiPreview}
-              className="h-10 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-xs font-semibold text-white whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer"
+              className="h-10 px-4 rounded-xl bg-[#C45D28] hover:bg-[#A84B1D] disabled:opacity-50 text-xs font-semibold text-[#FFFDF9] whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
             >
               <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
               <span>
@@ -462,16 +519,16 @@ export function ExcelSyncView({
           </div>
 
           {aiPreview.newAccounts.length > 0 && (
-            <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-900">
+            <div className="p-3 rounded-xl bg-[#EAF4EC] border border-[#C8E2CE] text-xs text-[#2E6F40]">
               <strong>New company accounts detected:</strong>{' '}
               {aiPreview.newAccounts.map((a) => `${a.name} (${a.designation})`).join(', ')} — will be created automatically on apply.
             </div>
           )}
 
-          <div className="overflow-x-auto border border-slate-200 rounded-xl">
+          <div className="overflow-x-auto border border-[#E4D5C3] rounded-xl">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                <tr className="border-b border-[#E4D5C3] bg-[#F5ECE0]/75 text-[11px] font-semibold uppercase tracking-wide text-[#6E5649]">
                   <th className="py-2.5 px-3">Row</th>
                   <th className="py-2.5 px-3">Date</th>
                   <th className="py-2.5 px-3">Account</th>
@@ -481,19 +538,19 @@ export function ExcelSyncView({
                   <th className="py-2.5 px-3 text-right">Amount</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 text-xs">
+              <tbody className="divide-y divide-[#E4D5C3]/60 text-xs">
                 {aiPreview.rows.map((r) => (
                   <tr key={r.rowNumber}>
-                    <td className="py-2.5 px-3 font-mono tabular-nums text-slate-500">#{r.rowNumber}</td>
-                    <td className="py-2.5 px-3 font-mono tabular-nums text-slate-700">{r.date}</td>
-                    <td className="py-2.5 px-3 font-semibold text-slate-900">{r.accountName}</td>
-                    <td className="py-2.5 px-3 text-slate-700 uppercase">{r.type}</td>
-                    <td className="py-2.5 px-3 text-slate-700">{r.paymentMode}</td>
-                    <td className="py-2.5 px-3 text-slate-700">
-                      <span className="font-medium text-slate-900">{r.payee}</span> · {r.category}
-                      <span className="block text-[11px] text-slate-500">{r.description}</span>
+                    <td className="py-2.5 px-3 font-mono tabular-nums text-[#6E5649]">#{r.rowNumber}</td>
+                    <td className="py-2.5 px-3 font-mono tabular-nums text-[#2C1A15]">{r.date}</td>
+                    <td className="py-2.5 px-3 font-semibold text-[#2C1A15]">{r.accountName}</td>
+                    <td className="py-2.5 px-3 text-[#6E5649] uppercase">{r.type}</td>
+                    <td className="py-2.5 px-3 text-[#6E5649]">{r.paymentMode}</td>
+                    <td className="py-2.5 px-3 text-[#6E5649]">
+                      <span className="font-medium text-[#2C1A15]">{r.payee}</span> · {r.category}
+                      <span className="block text-[11px] text-[#6E5649]">{r.description}</span>
                     </td>
-                    <td className="py-2.5 px-3 text-right font-mono tabular-nums font-bold text-slate-900">
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums font-bold text-[#2C1A15]">
                       {formatINR(r.amount)}
                     </td>
                   </tr>
@@ -503,7 +560,7 @@ export function ExcelSyncView({
           </div>
 
           {aiPreview.skippedRows.length > 0 && (
-            <p className="text-xs text-slate-500">
+            <p className="text-xs text-[#6E5649]">
               Skipped {aiPreview.skippedRows.length} summary/blank row(s):{' '}
               {aiPreview.skippedRows.map((s) => `#${s.rowNumber} (${s.reason})`).join('; ')}
             </p>
@@ -511,18 +568,17 @@ export function ExcelSyncView({
         </section>
       )}
 
-      {/* Smart Column Mapping & Validation Preview */}
       {rawRows.length > 0 && !aiPreview && (
         <section
           aria-label="Smart column mapping and row preview"
-          className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-5"
+          className="bg-[#FFFDF9] border border-[#E4D5C3] rounded-2xl shadow-atlas p-5 sm:p-6 space-y-5"
         >
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h3 className="font-display text-base font-bold text-slate-900">
+              <h3 className="font-serif text-lg font-semibold text-[#8E352E]">
                 Smart Column Mapping · {fileName}
               </h3>
-              <p className="text-xs text-slate-500 mt-0.5">
+              <p className="text-xs text-[#6E5649] mt-0.5">
                 {validRows.length} valid row{validRows.length === 1 ? '' : 's'} ready ·{' '}
                 {invalidRows.length} flagged row{invalidRows.length === 1 ? '' : 's'}
               </p>
@@ -532,7 +588,7 @@ export function ExcelSyncView({
               type="button"
               disabled={importing || validRows.length === 0}
               onClick={handleConfirmAutoDistribute}
-              className="h-10 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-xs font-semibold text-white whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer"
+              className="h-10 px-4 rounded-xl bg-[#C45D28] hover:bg-[#A84B1D] disabled:opacity-50 text-xs font-semibold text-[#FFFDF9] whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
             >
               <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
               <span>
@@ -543,12 +599,12 @@ export function ExcelSyncView({
             </button>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 bg-slate-50 border border-slate-200 rounded-xl p-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 bg-[#F5ECE0]/55 border border-[#E4D5C3] rounded-2xl p-4">
             {MAPPING_FIELDS.map((field) => (
               <div key={field.key}>
                 <label
                   htmlFor={`map-${field.key}`}
-                  className="block text-xs font-semibold text-slate-800 mb-1"
+                  className="block text-xs font-semibold text-[#2C1A15] mb-1"
                 >
                   {field.label}
                 </label>
@@ -558,7 +614,7 @@ export function ExcelSyncView({
                   onChange={(e) =>
                     setMapping((prev) => ({ ...prev, [field.key]: e.target.value }))
                   }
-                  className="w-full h-9 px-2.5 rounded-lg border border-slate-300 bg-white text-xs text-slate-900"
+                  className="w-full h-9 px-2.5 rounded-xl border border-[#E4D5C3] bg-[#FFFDF9] text-xs text-[#2C1A15]"
                 >
                   <option value="">-- Not Mapped --</option>
                   {headers.map((h) => (
@@ -567,15 +623,15 @@ export function ExcelSyncView({
                     </option>
                   ))}
                 </select>
-                <span className="text-[11px] text-slate-500 block mt-0.5">{field.hint}</span>
+                <span className="text-[11px] text-[#6E5649] block mt-0.5">{field.hint}</span>
               </div>
             ))}
           </div>
 
-          <div className="overflow-x-auto border border-slate-200 rounded-xl">
+          <div className="overflow-x-auto border border-[#E4D5C3] rounded-xl">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                <tr className="border-b border-[#E4D5C3] bg-[#F5ECE0]/75 text-[11px] font-semibold uppercase tracking-wide text-[#6E5649]">
                   <th className="py-2.5 px-3">Row</th>
                   <th className="py-2.5 px-3">Status</th>
                   <th className="py-2.5 px-3">Date</th>
@@ -586,38 +642,38 @@ export function ExcelSyncView({
                   <th className="py-2.5 px-3 text-right">Amount</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 text-xs">
+              <tbody className="divide-y divide-[#E4D5C3]/60 text-xs">
                 {mappedPreview.map((row) => (
                   <tr
                     key={row.rowNumber}
-                    className={row.isValid ? 'bg-white' : 'bg-red-50/60'}
+                    className={row.isValid ? 'bg-[#FFFDF9]' : 'bg-[#FBEAEA]/60'}
                   >
-                    <td className="py-2.5 px-3 font-mono tabular-nums text-slate-500">
+                    <td className="py-2.5 px-3 font-mono tabular-nums text-[#6E5649]">
                       #{row.rowNumber}
                     </td>
                     <td className="py-2.5 px-3">
                       {row.isValid ? (
-                        <span className="text-emerald-700 font-semibold">Valid</span>
+                        <span className="text-[#2E6F40] font-semibold">Valid</span>
                       ) : (
-                        <span className="text-red-700 font-medium">{row.errors.join(' · ')}</span>
+                        <span className="text-[#9E2A2B] font-medium">{row.errors.join(' · ')}</span>
                       )}
                     </td>
-                    <td className="py-2.5 px-3 font-mono tabular-nums text-slate-700">
+                    <td className="py-2.5 px-3 font-mono tabular-nums text-[#6E5649]">
                       {row.normalized?.date ?? (row.rawDate || '—')}
                     </td>
-                    <td className="py-2.5 px-3 font-medium text-slate-900">
+                    <td className="py-2.5 px-3 font-medium text-[#2C1A15]">
                       {row.normalized?.accountName ?? (row.rawPerson || '—')}
                     </td>
-                    <td className="py-2.5 px-3 text-slate-700">
+                    <td className="py-2.5 px-3 text-[#6E5649]">
                       {row.normalized?.type ?? (row.rawType || '—')}
                     </td>
-                    <td className="py-2.5 px-3 text-slate-700">
+                    <td className="py-2.5 px-3 text-[#6E5649]">
                       {row.normalized?.paymentMode ?? (row.rawPaymentMode || '—')}
                     </td>
-                    <td className="py-2.5 px-3 text-slate-700">
+                    <td className="py-2.5 px-3 text-[#2C1A15]">
                       {row.normalized?.payee ?? (row.rawPayee || '—')}
                     </td>
-                    <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-slate-900">
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-[#2C1A15]">
                       {row.normalized ? formatINR(row.normalized.amount) : row.rawAmount || '—'}
                     </td>
                   </tr>
