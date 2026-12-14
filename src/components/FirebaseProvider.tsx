@@ -1,28 +1,14 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import {
-  onAuthStateChanged,
-  signInAnonymously,
-  signInWithPopup,
-  signOut,
-  type User,
-} from 'firebase/auth';
 import { collection, doc, limit, onSnapshot, query, where } from 'firebase/firestore';
+import { db, handleFirestoreError, OperationType, testConnection } from '../firebase.ts';
 import {
-  auth,
-  db,
-  googleProvider,
-  handleFirestoreError,
-  OperationType,
-  testConnection,
-} from '../firebase.ts';
-import {
-  ensureWorkspaceAccess,
+  ensureDefaultWorkspaceInDb,
+  getSavedActiveAccountId,
   initializeDefaultWorkspaceInDb,
   listAccountContactsFromDb,
   saveActiveAccountPreference,
   wipeAllDatabaseInfoInDb,
   WORKSPACE_ID,
-  type WorkspaceAccessResult,
 } from '../lib/firestoreStore.ts';
 import { FIXED_ACCOUNT_HOLDERS } from '../lib/seedData.ts';
 import type {
@@ -34,11 +20,8 @@ import type {
 } from '../lib/types.ts';
 
 interface FirebaseContextValue {
-  authReady: boolean;
-  firebaseUser: User | null;
-  accessLoading: boolean;
-  access: WorkspaceAccessResult | null;
-  authError: string | null;
+  ready: boolean;
+  initError: string | null;
   dataLoading: boolean;
   workspaceExists: boolean;
   accounts: AccountHolder[];
@@ -50,9 +33,6 @@ interface FirebaseContextValue {
   auditLogs: AuditLogEntry[];
   activeAccountId: string;
   setActiveAccountId: (accountId: string) => void;
-  signInWithGoogle: () => Promise<void>;
-  signInAsGuest: () => Promise<void>;
-  signOutUser: () => Promise<void>;
   wipeAllDatabaseData: () => Promise<number>;
   restoreDefaultWorkspace: () => Promise<void>;
 }
@@ -73,12 +53,8 @@ function sortAccounts(list: AccountHolder[]): AccountHolder[] {
 }
 
 export function FirebaseProvider({ children }: { children: React.ReactNode }) {
-  const [authReady, setAuthReady] = useState(false);
-  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
-  const [accessLoading, setAccessLoading] = useState(false);
-  const [access, setAccess] = useState<WorkspaceAccessResult | null>(null);
-  const [authError, setAuthError] = useState<string | null>(null);
-
+  const [ready, setReady] = useState(false);
+  const [initError, setInitError] = useState<string | null>(null);
   const [dataLoading, setDataLoading] = useState(true);
   const [workspaceExists, setWorkspaceExists] = useState(false);
   const [rawAccounts, setRawAccounts] = useState<AccountHolder[]>([]);
@@ -89,55 +65,37 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
   const [bills, setBills] = useState<BillRecord[]>([]);
   const [salaries, setSalaries] = useState<SalaryRecord[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
-  const [activeAccountIdState, setActiveAccountIdState] = useState<string>('nitin');
+  const [activeAccountIdState, setActiveAccountIdState] = useState<string>(() =>
+    getSavedActiveAccountId(),
+  );
 
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, async (user) => {
-      setFirebaseUser(user);
-      setAuthError(null);
-
-      if (!user) {
-        setAccess(null);
-        setAccessLoading(false);
-        setAuthReady(true);
-        return;
-      }
-
-      setAccessLoading(true);
-      try {
-        if (!user.isAnonymous) {
-          void testConnection();
+    let cancelled = false;
+    void testConnection();
+    ensureDefaultWorkspaceInDb()
+      .then(() => {
+        if (!cancelled) {
+          setInitError(null);
+          setReady(true);
         }
-        const result = await ensureWorkspaceAccess(user);
-        setAccess(result);
-        setActiveAccountIdState(result.activeAccountId || result.linkedAccountId || 'nitin');
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Unable to verify Atlas Trails workspace access.';
-        setAuthError(msg);
-        setAccess({
-          authorized: false,
-          workspaceRole: 'member',
-          linkedAccountId: 'rahul',
-          userEmail: user.email ?? '',
-          activeAccountId: 'rahul',
-          reason: 'Workspace verification encountered a permission or network issue.',
-        });
-      } finally {
-        setAccessLoading(false);
-        setAuthReady(true);
-      }
-    });
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setInitError(
+            err instanceof Error ? err.message : 'Unable to connect to Cloud Firestore.',
+          );
+          setReady(true);
+        }
+      });
 
-    return () => unsub();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
-  const uid = firebaseUser?.uid ?? null;
-  const authorized = Boolean(access?.authorized);
-  const isWorkspaceAdmin = access?.workspaceRole === 'admin';
-
-  // Fetch isolated contact emails for workspace admins when workspace exists
+  // Fetch contact emails when workspace exists
   useEffect(() => {
-    if (!authReady || !uid || !authorized || !isWorkspaceAdmin || !workspaceExists) {
+    if (!ready || !workspaceExists) {
       setContactEmails({});
       return;
     }
@@ -152,20 +110,11 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [authReady, uid, authorized, isWorkspaceAdmin, workspaceExists, rawAccounts.length]);
+  }, [ready, workspaceExists, rawAccounts.length]);
 
   // Step 1: Listen to root workspace document first so empty/wiped DBs never query missing subcollections
   useEffect(() => {
-    if (!authReady || !uid || !authorized) {
-      setWorkspaceExists(false);
-      setRawAccounts([]);
-      setOpeningBalance(0);
-      setLockedMonths([]);
-      setTransactions([]);
-      setBills([]);
-      setSalaries([]);
-      setAuditLogs([]);
-      setDataLoading(false);
+    if (!ready) {
       return;
     }
 
@@ -197,11 +146,11 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
     return () => {
       unsubWs();
     };
-  }, [authReady, uid, authorized]);
+  }, [ready]);
 
   // Step 2: Bounded real-time subcollection listeners (only while workspace exists)
   useEffect(() => {
-    if (!authReady || !uid || !authorized || !workspaceExists) {
+    if (!ready || !workspaceExists) {
       return;
     }
 
@@ -354,7 +303,8 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
             actorName: String(data.actorName ?? ''),
             action: String(data.action ?? ''),
             details: String(data.details ?? ''),
-            reference: typeof data.reference === 'string' && data.reference ? data.reference : undefined,
+            reference:
+              typeof data.reference === 'string' && data.reference ? data.reference : undefined,
           };
         });
         list.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
@@ -371,7 +321,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
       unsubSal();
       unsubAudit();
     };
-  }, [authReady, uid, authorized, workspaceExists]);
+  }, [ready, workspaceExists]);
 
   const accounts = React.useMemo(
     () =>
@@ -382,51 +332,9 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
     [rawAccounts, contactEmails],
   );
 
-  const setActiveAccountId = useCallback(
-    (nextId: string) => {
-      if (!access?.authorized) return;
-      if (access.workspaceRole !== 'admin') return;
-      setActiveAccountIdState(nextId);
-      if (firebaseUser && !firebaseUser.isAnonymous) {
-        void saveActiveAccountPreference(firebaseUser.uid, nextId);
-      }
-    },
-    [access, firebaseUser],
-  );
-
-  const signInWithGoogle = useCallback(async () => {
-    setAuthError(null);
-    try {
-      await signInWithPopup(auth, googleProvider);
-    } catch (err) {
-      const code = (err as { code?: string })?.code ?? '';
-      if (code === 'auth/popup-closed-by-user') {
-        setAuthError('Google sign-in popup was closed before finishing.');
-      } else {
-        setAuthError(err instanceof Error ? err.message : 'Google sign-in failed. Please try again.');
-      }
-    }
-  }, []);
-
-  const signInAsGuest = useCallback(async () => {
-    setAuthError(null);
-    try {
-      await signInAnonymously(auth);
-    } catch (err) {
-      const code = (err as { code?: string })?.code ?? '';
-      if (code === 'auth/operation-not-allowed' || code === 'auth/admin-restricted-operation') {
-        setAuthError(
-          'Guest sign-in requires enabling Anonymous authentication in Firebase Console (Authentication → Sign-in method → Anonymous).',
-        );
-      } else {
-        setAuthError(err instanceof Error ? err.message : 'Guest sign-in failed. Please try again.');
-      }
-    }
-  }, []);
-
-  const signOutUser = useCallback(async () => {
-    setAuthError(null);
-    await signOut(auth);
+  const setActiveAccountId = useCallback((nextId: string) => {
+    setActiveAccountIdState(nextId);
+    saveActiveAccountPreference(nextId);
   }, []);
 
   const wipeAllDatabaseData = useCallback(async () => {
@@ -444,20 +352,15 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const restoreDefaultWorkspace = useCallback(async () => {
-    if (!firebaseUser) return;
-    await initializeDefaultWorkspaceInDb(firebaseUser);
-    const nextAccess = await ensureWorkspaceAccess(firebaseUser);
-    setAccess(nextAccess);
-  }, [firebaseUser]);
+    await initializeDefaultWorkspaceInDb();
+    setWorkspaceExists(true);
+  }, []);
 
   return (
     <FirebaseContext.Provider
       value={{
-        authReady,
-        firebaseUser,
-        accessLoading,
-        access,
-        authError,
+        ready,
+        initError,
         dataLoading,
         workspaceExists,
         accounts,
@@ -467,14 +370,8 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
         bills,
         salaries,
         auditLogs,
-        activeAccountId:
-          access?.workspaceRole === 'admin'
-            ? activeAccountIdState
-            : access?.linkedAccountId ?? activeAccountIdState,
+        activeAccountId: activeAccountIdState,
         setActiveAccountId,
-        signInWithGoogle,
-        signInAsGuest,
-        signOutUser,
         wipeAllDatabaseData,
         restoreDefaultWorkspace,
       }}

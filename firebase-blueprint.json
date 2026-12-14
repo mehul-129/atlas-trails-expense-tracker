@@ -1,72 +1,5 @@
 {
   "entities": {
-    "UserProfile": {
-      "title": "UserProfile",
-      "description": "Private authenticated Google user profile and workspace preference.",
-      "type": "object",
-      "properties": {
-        "uid": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "email": {
-          "type": "string",
-          "format": "email",
-          "minLength": 3,
-          "maxLength": 150
-        },
-        "displayName": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 100
-        },
-        "activeAccountId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time"
-        }
-      },
-      "required": ["uid", "email", "displayName", "activeAccountId", "createdAt", "updatedAt"]
-    },
-    "AdminRegistry": {
-      "title": "AdminRegistry",
-      "description": "Global admin registry document keyed by Firebase Auth UID.",
-      "type": "object",
-      "properties": {
-        "uid": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "email": {
-          "type": "string",
-          "format": "email",
-          "minLength": 3,
-          "maxLength": 150
-        },
-        "role": {
-          "type": "string",
-          "enum": ["admin"]
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time"
-        }
-      },
-      "required": ["uid", "email", "role", "createdAt"]
-    },
     "Workspace": {
       "title": "Workspace",
       "description": "Company accounting workspace root holding opening balance and locked accounting months.",
@@ -118,123 +51,6 @@
         "createdAt",
         "updatedAt"
       ]
-    },
-    "WorkspaceMember": {
-      "title": "WorkspaceMember",
-      "description": "Authorized Google user membership and role within a company workspace.",
-      "type": "object",
-      "properties": {
-        "uid": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "workspaceId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "email": {
-          "type": "string",
-          "format": "email",
-          "minLength": 3,
-          "maxLength": 150
-        },
-        "displayName": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 100
-        },
-        "role": {
-          "type": "string",
-          "enum": ["admin", "member"]
-        },
-        "linkedAccountId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "inviteId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "ownerUid": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time"
-        }
-      },
-      "required": [
-        "uid",
-        "workspaceId",
-        "email",
-        "displayName",
-        "role",
-        "linkedAccountId",
-        "ownerUid",
-        "createdAt",
-        "updatedAt"
-      ]
-    },
-    "WorkspaceInvite": {
-      "title": "WorkspaceInvite",
-      "description": "Admin-issued Google email authorization invite for accessing the company workspace.",
-      "type": "object",
-      "properties": {
-        "id": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "workspaceId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "email": {
-          "type": "string",
-          "format": "email",
-          "minLength": 3,
-          "maxLength": 150
-        },
-        "role": {
-          "type": "string",
-          "enum": ["admin", "member"]
-        },
-        "linkedAccountId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "ownerUid": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time"
-        }
-      },
-      "required": ["id", "workspaceId", "email", "role", "linkedAccountId", "ownerUid", "createdAt"]
     },
     "CompanyAccount": {
       "title": "CompanyAccount",
@@ -296,7 +112,7 @@
     },
     "AccountContact": {
       "title": "AccountContact",
-      "description": "Isolated PII contact record (email) for a company account holder, readable only by admins.",
+      "description": "Contact email record for a company account holder.",
       "type": "object",
       "properties": {
         "accountId": {
@@ -805,33 +621,17 @@
     }
   },
   "firestore": {
-    "/users/{uid}": {
-      "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "Private user profiles isolated to the owner or global admin."
-    },
-    "/admins/{uid}": {
-      "schema": { "$ref": "#/entities/AdminRegistry" },
-      "description": "Admin registry controlling privileged workspace operations."
-    },
     "/workspaces/{workspaceId}": {
       "schema": { "$ref": "#/entities/Workspace" },
       "description": "Root company workspace holding openingBalance and lockedMonths."
     },
-    "/workspaces/{workspaceId}/members/{uid}": {
-      "schema": { "$ref": "#/entities/WorkspaceMember" },
-      "description": "Authorized Google Auth members for the workspace."
-    },
-    "/workspaces/{workspaceId}/invites/{inviteId}": {
-      "schema": { "$ref": "#/entities/WorkspaceInvite" },
-      "description": "Google email invites allowing authorized partners to join with an assigned role."
-    },
     "/workspaces/{workspaceId}/accounts/{accountId}": {
       "schema": { "$ref": "#/entities/CompanyAccount" },
-      "description": "Company ledger account holders (non-PII)."
+      "description": "Company ledger account holders."
     },
     "/workspaces/{workspaceId}/accountContacts/{accountId}": {
       "schema": { "$ref": "#/entities/AccountContact" },
-      "description": "Isolated PII email records for company accounts, restricted to workspace admins."
+      "description": "Contact email records for company accounts."
     },
     "/workspaces/{workspaceId}/transactions/{txId}": {
       "schema": { "$ref": "#/entities/LedgerTransaction" },

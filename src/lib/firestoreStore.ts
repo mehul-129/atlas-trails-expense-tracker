@@ -1,4 +1,3 @@
-import type { User } from 'firebase/auth';
 import {
   collection,
   deleteDoc,
@@ -8,11 +7,9 @@ import {
   limit,
   query,
   serverTimestamp,
-  setDoc,
   updateDoc,
   where,
   writeBatch,
-  type FieldValue,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase.ts';
 import {
@@ -48,17 +45,10 @@ import {
 } from './types.ts';
 
 export const WORKSPACE_ID = 'atlas-trails';
-export const BOOTSTRAP_ADMIN_EMAIL = 'mehulmaheshwari0009@gmail.com';
+export const WORKSPACE_OWNER_UID = 'atlas-workspace';
+export const ACTIVE_ACCOUNT_STORAGE_KEY = 'atlas_trails_active_account';
 
 const VALID_ID_REGEX = /^[a-zA-Z0-9_-]+$/;
-
-export interface WorkspaceInviteRecord {
-  id: string;
-  workspaceId: string;
-  email: string;
-  role: AccountRole;
-  linkedAccountId: string;
-}
 
 export const WIPE_MARKER_KEY = 'atlas_trails_db_wiped';
 
@@ -83,15 +73,23 @@ export function setDbWipedLocally(wiped: boolean): void {
   }
 }
 
-export interface WorkspaceAccessResult {
-  authorized: boolean;
-  workspaceRole: AccountRole;
-  linkedAccountId: string;
-  userEmail: string;
-  activeAccountId: string;
-  isGuest?: boolean;
-  workspaceEmpty?: boolean;
-  reason?: string;
+export function getSavedActiveAccountId(): string {
+  try {
+    if (typeof localStorage === 'undefined') return 'nitin';
+    const val = localStorage.getItem(ACTIVE_ACCOUNT_STORAGE_KEY)?.trim();
+    return val && VALID_ID_REGEX.test(val) ? val : 'nitin';
+  } catch {
+    return 'nitin';
+  }
+}
+
+export function saveActiveAccountPreference(accountId: string): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(ACTIVE_ACCOUNT_STORAGE_KEY, sanitizeId(accountId, 'nitin'));
+  } catch {
+    // ignore storage errors
+  }
 }
 
 function shortId(): string {
@@ -228,34 +226,7 @@ function buildAuditDoc(params: {
   return { id, data };
 }
 
-export async function ensureWorkspaceAccess(user: User): Promise<WorkspaceAccessResult> {
-  if (user.isAnonymous) {
-    return {
-      authorized: true,
-      workspaceRole: 'member',
-      linkedAccountId: 'guest',
-      userEmail: 'Guest (View-Only)',
-      activeAccountId: 'guest',
-      isGuest: true,
-    };
-  }
-
-  const email = (user.email ?? '').trim().toLowerCase();
-  const displayName = clampStr(user.displayName || email.split('@')[0] || 'User', 100, 'User');
-  const isBootstrapOwner = user.emailVerified && email === BOOTSTRAP_ADMIN_EMAIL;
-
-  if (!user.emailVerified) {
-    return {
-      authorized: false,
-      workspaceRole: 'member',
-      linkedAccountId: 'nitin',
-      userEmail: email,
-      activeAccountId: 'nitin',
-      reason: 'Your Google account email must be verified before accessing Atlas Trails.',
-    };
-  }
-
-  // If the admin explicitly wiped the database, keep Firestore empty until they add data again
+export async function ensureDefaultWorkspaceInDb(): Promise<void> {
   const wsPath = `workspaces/${WORKSPACE_ID}`;
   let wsExists = false;
   try {
@@ -269,211 +240,22 @@ export async function ensureWorkspaceAccess(user: User): Promise<WorkspaceAccess
     setDbWipedLocally(false);
   }
 
-  if (!wsExists && isBootstrapOwner && isDbWipedLocally()) {
-    return {
-      authorized: true,
-      workspaceRole: 'admin',
-      linkedAccountId: 'nitin',
-      userEmail: email,
-      activeAccountId: 'nitin',
-      workspaceEmpty: true,
-    };
-  }
-
-  if (!wsExists && !isBootstrapOwner) {
-    return {
-      authorized: false,
-      workspaceRole: 'member',
-      linkedAccountId: 'rahul',
-      userEmail: email,
-      activeAccountId: 'rahul',
-      reason: `No Atlas Trails workspace data exists yet. Ask Admin (${BOOTSTRAP_ADMIN_EMAIL}) to initialize or invite your account.`,
-    };
-  }
-
-  // 1. Ensure /users/{uid} private profile exists
-  const userPath = `users/${user.uid}`;
-  let activeAccountId = 'nitin';
-  try {
-    const userSnap = await getDoc(doc(db, 'users', user.uid));
-    if (!userSnap.exists()) {
-      await setDoc(doc(db, 'users', user.uid), {
-        uid: user.uid,
-        email: clampStr(email, 150),
-        displayName,
-        activeAccountId: 'nitin',
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      const existingProfile = userSnap.data() as { activeAccountId?: string };
-      if (existingProfile.activeAccountId) {
-        activeAccountId = existingProfile.activeAccountId;
-      }
-    }
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, userPath);
-  }
-
-  // 2. Check global admin status for bootstrapped owner
-  if (isBootstrapOwner) {
-    const adminPath = `admins/${user.uid}`;
-    try {
-      const adminSnap = await getDoc(doc(db, 'admins', user.uid));
-      if (!adminSnap.exists()) {
-        await setDoc(doc(db, 'admins', user.uid), {
-          uid: user.uid,
-          email: clampStr(email, 150),
-          role: 'admin',
-          createdAt: serverTimestamp(),
-        });
-      }
-    } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, adminPath);
-    }
-  }
-
-  // 3. Bootstrap /workspaces/atlas-trails (for bootstrap owner when not wiped)
-  if (isBootstrapOwner && !wsExists) {
-    await seedWorkspaceBatch(user, email, displayName);
-    return {
-      authorized: true,
-      workspaceRole: 'admin',
-      linkedAccountId: 'nitin',
-      userEmail: email,
-      activeAccountId,
-    };
-  }
-
-  // 4. Workspace exists: check member doc or admin/invite eligibility
-  const memberPath = `workspaces/${WORKSPACE_ID}/members/${user.uid}`;
-  try {
-    const memberSnap = await getDoc(doc(db, 'workspaces', WORKSPACE_ID, 'members', user.uid));
-    if (memberSnap.exists()) {
-      const m = memberSnap.data() as { role?: AccountRole; linkedAccountId?: string };
-      const workspaceRole: AccountRole = isBootstrapOwner || m.role === 'admin' ? 'admin' : 'member';
-      const linked = m.linkedAccountId || 'nitin';
-      return {
-        authorized: true,
-        workspaceRole,
-        linkedAccountId: linked,
-        userEmail: email,
-        activeAccountId: workspaceRole === 'admin' ? activeAccountId : linked,
-      };
-    }
-  } catch (err) {
-    handleFirestoreError(err, OperationType.GET, memberPath);
-  }
-
-  if (isBootstrapOwner) {
-    try {
-      await setDoc(doc(db, 'workspaces', WORKSPACE_ID, 'members', user.uid), {
-        uid: user.uid,
-        workspaceId: WORKSPACE_ID,
-        email: clampStr(email, 150),
-        displayName,
-        role: 'admin',
-        linkedAccountId: 'nitin',
-        ownerUid: user.uid,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, memberPath);
-    }
-    return {
-      authorized: true,
-      workspaceRole: 'admin',
-      linkedAccountId: 'nitin',
-      userEmail: email,
-      activeAccountId,
-    };
-  }
-
-  // Check if user's verified Google email has an admin-issued invite
-  const invitesPath = `workspaces/${WORKSPACE_ID}/invites`;
-  try {
-    const inviteQuery = query(
-      collection(db, 'workspaces', WORKSPACE_ID, 'invites'),
-      where('workspaceId', '==', WORKSPACE_ID),
-      where('email', '==', email),
-      limit(1),
-    );
-    const inviteSnap = await getDocs(inviteQuery);
-    if (!inviteSnap.empty) {
-      const inviteDoc = inviteSnap.docs[0];
-      const invite = inviteDoc.data() as WorkspaceInviteRecord;
-      await setDoc(doc(db, 'workspaces', WORKSPACE_ID, 'members', user.uid), {
-        uid: user.uid,
-        workspaceId: WORKSPACE_ID,
-        email: clampStr(email, 150),
-        displayName,
-        role: invite.role === 'admin' ? 'admin' : 'member',
-        linkedAccountId: invite.linkedAccountId || 'rahul',
-        inviteId: inviteDoc.id,
-        ownerUid: user.uid,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-      return {
-        authorized: true,
-        workspaceRole: invite.role === 'admin' ? 'admin' : 'member',
-        linkedAccountId: invite.linkedAccountId || 'rahul',
-        userEmail: email,
-        activeAccountId: invite.role === 'admin' ? activeAccountId : invite.linkedAccountId || 'rahul',
-      };
-    }
-  } catch (err) {
-    handleFirestoreError(err, OperationType.LIST, invitesPath);
-  }
-
-  return {
-    authorized: false,
-    workspaceRole: 'member',
-    linkedAccountId: 'rahul',
-    userEmail: email,
-    activeAccountId: 'rahul',
-    reason: `Signed in as ${email}. Ask an Atlas Trails Admin (${BOOTSTRAP_ADMIN_EMAIL}) to authorize your Google email in Company Settings.`,
-  };
-}
-
-export async function saveActiveAccountPreference(uid: string, accountId: string): Promise<void> {
-  if (isDbWipedLocally()) return;
-  const path = `users/${uid}`;
-  try {
-    const snap = await getDoc(doc(db, 'users', uid));
-    if (!snap.exists()) return;
-    await updateDoc(doc(db, 'users', uid), {
-      activeAccountId: sanitizeId(accountId, 'nitin'),
-      updatedAt: serverTimestamp(),
-    });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, path);
+  if (!wsExists && !isDbWipedLocally()) {
+    await seedWorkspaceBatch();
   }
 }
 
-async function seedWorkspaceBatch(user: User, email: string, displayName: string): Promise<void> {
+async function seedWorkspaceBatch(): Promise<void> {
   const wsPath = `workspaces/${WORKSPACE_ID}`;
   try {
     const batch = writeBatch(db);
     batch.set(doc(db, 'workspaces', WORKSPACE_ID), {
       id: WORKSPACE_ID,
       name: 'Atlas Trails',
-      ownerUid: user.uid,
+      ownerUid: WORKSPACE_OWNER_UID,
       openingBalance: INITIAL_COMPANY_OPENING_BALANCE,
       lockedMonths: [],
       seeded: true,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    batch.set(doc(db, 'workspaces', WORKSPACE_ID, 'members', user.uid), {
-      uid: user.uid,
-      workspaceId: WORKSPACE_ID,
-      email: clampStr(email, 150),
-      displayName,
-      role: 'admin',
-      linkedAccountId: 'nitin',
-      ownerUid: user.uid,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -485,7 +267,7 @@ async function seedWorkspaceBatch(user: User, email: string, displayName: string
         name: acc.name,
         username: acc.username,
         role: acc.role,
-        ownerUid: user.uid,
+        ownerUid: WORKSPACE_OWNER_UID,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -493,7 +275,7 @@ async function seedWorkspaceBatch(user: User, email: string, displayName: string
         accountId: acc.id,
         workspaceId: WORKSPACE_ID,
         email: acc.email,
-        ownerUid: user.uid,
+        ownerUid: WORKSPACE_OWNER_UID,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -510,7 +292,7 @@ async function seedWorkspaceBatch(user: User, email: string, displayName: string
         currentSalary: sal.currentSalary,
         isLocked: true,
         revisions: [],
-        ownerUid: user.uid,
+        ownerUid: WORKSPACE_OWNER_UID,
         createdAtIso: sal.createdAt,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -523,37 +305,11 @@ async function seedWorkspaceBatch(user: User, email: string, displayName: string
   }
 }
 
-export async function initializeDefaultWorkspaceInDb(user: User): Promise<void> {
-  if (user.isAnonymous) {
-    throw new Error('Guest users cannot initialize the workspace.');
-  }
-  const email = (user.email ?? '').trim().toLowerCase();
-  const displayName = clampStr(user.displayName || email.split('@')[0] || 'Admin', 100, 'Admin');
+export async function initializeDefaultWorkspaceInDb(): Promise<void> {
   setDbWipedLocally(false);
-
-  const userSnap = await getDoc(doc(db, 'users', user.uid));
-  if (!userSnap.exists()) {
-    await setDoc(doc(db, 'users', user.uid), {
-      uid: user.uid,
-      email: clampStr(email, 150),
-      displayName,
-      activeAccountId: 'nitin',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-  }
-  const adminSnap = await getDoc(doc(db, 'admins', user.uid));
-  if (!adminSnap.exists()) {
-    await setDoc(doc(db, 'admins', user.uid), {
-      uid: user.uid,
-      email: clampStr(email, 150),
-      role: 'admin',
-      createdAt: serverTimestamp(),
-    });
-  }
   const wsSnap = await getDoc(doc(db, 'workspaces', WORKSPACE_ID));
   if (!wsSnap.exists()) {
-    await seedWorkspaceBatch(user, email, displayName);
+    await seedWorkspaceBatch();
   }
 }
 
@@ -578,6 +334,14 @@ export async function wipeAllDatabaseInfoInDb(): Promise<number> {
   try {
     const wsSnap = await getDoc(wsRef);
     if (wsSnap.exists()) {
+      const wsData = wsSnap.data() as { lockedMonths?: string[] };
+      if (Array.isArray(wsData.lockedMonths) && wsData.lockedMonths.length > 0) {
+        await updateDoc(wsRef, {
+          lockedMonths: [],
+          updatedAt: serverTimestamp(),
+        });
+      }
+
       const subcollections = [
         'transactions',
         'bills',
@@ -585,8 +349,6 @@ export async function wipeAllDatabaseInfoInDb(): Promise<number> {
         'auditLogs',
         'accountContacts',
         'accounts',
-        'invites',
-        'members',
       ] as const;
 
       for (const sub of subcollections) {
@@ -601,13 +363,6 @@ export async function wipeAllDatabaseInfoInDb(): Promise<number> {
       await deleteDoc(wsRef);
       deleted += 1;
     }
-
-    deleted += await deleteCollectionByQuery(
-      query(collection(db, 'users'), where('uid', '>=', ''), limit(300)),
-    );
-    deleted += await deleteCollectionByQuery(
-      query(collection(db, 'admins'), where('role', '==', 'admin'), limit(300)),
-    );
 
     setDbWipedLocally(true);
     return deleted;
@@ -673,26 +428,6 @@ export async function createCompanyAccountInDb(params: {
   const batch = writeBatch(db);
 
   if (!wsSnap.exists()) {
-    const adminSnap = await getDoc(doc(db, 'admins', params.ownerUid));
-    if (!adminSnap.exists()) {
-      batch.set(doc(db, 'admins', params.ownerUid), {
-        uid: params.ownerUid,
-        email: clampStr(BOOTSTRAP_ADMIN_EMAIL, 150),
-        role: 'admin',
-        createdAt: serverTimestamp(),
-      });
-    }
-    const userSnap = await getDoc(doc(db, 'users', params.ownerUid));
-    if (!userSnap.exists()) {
-      batch.set(doc(db, 'users', params.ownerUid), {
-        uid: params.ownerUid,
-        email: clampStr(BOOTSTRAP_ADMIN_EMAIL, 150),
-        displayName: clampStr(params.actor.name || 'Admin', 100),
-        activeAccountId: id,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
     batch.set(doc(db, 'workspaces', WORKSPACE_ID), {
       id: WORKSPACE_ID,
       name: 'Atlas Trails',
@@ -700,17 +435,6 @@ export async function createCompanyAccountInDb(params: {
       openingBalance: 0,
       lockedMonths: [],
       seeded: false,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    batch.set(doc(db, 'workspaces', WORKSPACE_ID, 'members', params.ownerUid), {
-      uid: params.ownerUid,
-      workspaceId: WORKSPACE_ID,
-      email: clampStr(BOOTSTRAP_ADMIN_EMAIL, 150),
-      displayName: clampStr(params.actor.name || 'Admin', 100),
-      role: 'admin',
-      linkedAccountId: id,
-      ownerUid: params.ownerUid,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -1690,73 +1414,6 @@ export async function applyAiActionsToDb(params: {
   }
 
   return { applied: exec.applied, warnings: exec.warnings };
-}
-
-export async function listWorkspaceInvitesFromDb(): Promise<WorkspaceInviteRecord[]> {
-  const path = `workspaces/${WORKSPACE_ID}/invites`;
-  try {
-    const q = query(
-      collection(db, 'workspaces', WORKSPACE_ID, 'invites'),
-      where('workspaceId', '==', WORKSPACE_ID),
-      limit(50),
-    );
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => d.data() as WorkspaceInviteRecord);
-  } catch (err) {
-    handleFirestoreError(err, OperationType.LIST, path);
-  }
-}
-
-export async function createWorkspaceInviteInDb(params: {
-  ownerUid: string;
-  actor: AccountHolder;
-  email: string;
-  role: AccountRole;
-  linkedAccountId: string;
-}): Promise<WorkspaceInviteRecord> {
-  const email = params.email.trim().toLowerCase();
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-    throw new Error('Provide a valid Google email address.');
-  }
-  const id = `inv-${shortId()}`;
-  const record: WorkspaceInviteRecord = {
-    id,
-    workspaceId: WORKSPACE_ID,
-    email: clampStr(email, 150),
-    role: params.role === 'admin' ? 'admin' : 'member',
-    linkedAccountId: sanitizeId(params.linkedAccountId, 'rahul'),
-  };
-
-  const batch = writeBatch(db);
-  batch.set(doc(db, 'workspaces', WORKSPACE_ID, 'invites', id), {
-    ...record,
-    ownerUid: params.ownerUid,
-    createdAt: serverTimestamp(),
-  });
-  const audit = buildAuditDoc({
-    actor: params.actor,
-    action: 'Team Invite Added',
-    details: `Authorized Google account ${email} as ${record.role}.`,
-    reference: email,
-    ownerUid: params.ownerUid,
-  });
-  batch.set(doc(db, 'workspaces', WORKSPACE_ID, 'auditLogs', audit.id), audit.data);
-
-  try {
-    await batch.commit();
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, `workspaces/${WORKSPACE_ID}/invites/${id}`);
-  }
-  return record;
-}
-
-export async function deleteWorkspaceInviteInDb(inviteId: string): Promise<void> {
-  const path = `workspaces/${WORKSPACE_ID}/invites/${inviteId}`;
-  try {
-    await deleteDoc(doc(db, 'workspaces', WORKSPACE_ID, 'invites', inviteId));
-  } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, path);
-  }
 }
 
 export async function listAccountContactsFromDb(): Promise<Record<string, string>> {

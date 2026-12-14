@@ -24,11 +24,7 @@ test('Phase 0 Security Spec & Blueprint integrity checks', () => {
     firestore: Record<string, unknown>;
   };
   const requiredEntities = [
-    'UserProfile',
-    'AdminRegistry',
     'Workspace',
-    'WorkspaceMember',
-    'WorkspaceInvite',
     'CompanyAccount',
     'AccountContact',
     'LedgerTransaction',
@@ -50,14 +46,14 @@ test('Dirty Dozen invariants are enforced in Firestore security rules', () => {
     'Must start with default-deny catch-all rule',
   );
 
-  // 2. Email verification + bootstrapped admin
+  // 2. Scoped strictly to atlas-trails workspace & legacy auth collections locked
   assert.ok(
-    rules.includes('request.auth.token.email_verified == true'),
-    'Must require email_verified == true',
+    rules.includes("return workspaceId == 'atlas-trails';"),
+    'Must restrict operations to atlas-trails workspace',
   );
   assert.ok(
-    rules.includes("request.auth.token.email.lower() == 'mehulmaheshwari0009@gmail.com'"),
-    'Must include bootstrapped runtime admin email',
+    rules.includes('match /users/{uid} {\n      allow read, write: if false;\n    }'),
+    'Legacy users collection must remain disabled',
   );
   assert.ok(
     rules.includes('existsAfter(/databases/$(database)/documents/workspaces/$(workspaceId))'),
@@ -88,26 +84,12 @@ test('Dirty Dozen invariants are enforced in Firestore security rules', () => {
   );
   assert.ok(
     rules.includes('match /auditLogs/{logId}') && rules.includes('allow update: if false;'),
-    'Audit logs must be append-only',
+    'Audit logs must be append-only on update',
   );
 
-  // 7. No blanket isSignedIn() list queries
+  // 7. No blanket true reads or writes
   assert.ok(
-    !/allow\s+list:\s*if\s*isSignedIn\(\)\s*;/.test(rules),
-    'Blanket allow list: if isSignedIn() is forbidden',
-  );
-
-  // 8. Guest read-only non-PII guard & bootstrap admin wipe support
-  assert.ok(
-    rules.includes("request.auth.token.firebase.sign_in_provider == 'anonymous'"),
-    'Must explicitly identify anonymous guest sign-in provider',
-  );
-  assert.ok(
-    rules.includes('function isWorkspaceViewer(workspaceId)'),
-    'Must route non-PII reads through isWorkspaceViewer',
-  );
-  assert.ok(
-    rules.includes('allow delete: if isValidId(workspaceId) && isBootstrapAdmin();'),
-    'Bootstrap admin must be authorized to wipe workspace document',
+    !/allow\s+(read|write|list|get|create|update|delete):\s*if\s*true\s*;/.test(rules),
+    'Blanket allow ...: if true; is forbidden',
   );
 });

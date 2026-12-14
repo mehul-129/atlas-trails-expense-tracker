@@ -8,7 +8,7 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
-    // Phase 3: Global Security Primitives
+    // Phase 3: Global Security & Structural Primitives
     // -------------------------------------------------------------------------
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
@@ -22,33 +22,8 @@ service cloud.firestore {
       return resource.data;
     }
 
-    function isSignedIn() {
-      return request.auth != null;
-    }
-
-    function isVerifiedUser() {
-      return isSignedIn() && request.auth.token.email_verified == true;
-    }
-
-    function isGuest() {
-      return isSignedIn() &&
-        request.auth.token.firebase.sign_in_provider == 'anonymous';
-    }
-
-    function isBootstrapAdmin() {
-      return isVerifiedUser() &&
-        'email' in request.auth.token &&
-        request.auth.token.email is string &&
-        request.auth.token.email.lower() == 'mehulmaheshwari0009@gmail.com';
-    }
-
-    function isAdmin() {
-      return isBootstrapAdmin() ||
-        (isVerifiedUser() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
-    }
-
-    function isOwner(uid) {
-      return isVerifiedUser() && request.auth.uid == uid;
+    function isAtlasWorkspace(workspaceId) {
+      return workspaceId == 'atlas-trails';
     }
 
     function isValidDateIso(s) {
@@ -68,44 +43,6 @@ service cloud.firestore {
         existsAfter(/databases/$(database)/documents/workspaces/$(workspaceId));
     }
 
-    function isWorkspaceMember(workspaceId) {
-      return isVerifiedUser() &&
-        workspaceExists(workspaceId) &&
-        (
-          isAdmin() ||
-          exists(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid))
-        );
-    }
-
-    function isWorkspaceViewer(workspaceId) {
-      return isWorkspaceMember(workspaceId) ||
-        (isGuest() && workspaceExists(workspaceId));
-    }
-
-    function isWorkspaceAdmin(workspaceId) {
-      return isVerifiedUser() &&
-        workspaceExists(workspaceId) &&
-        (
-          isAdmin() ||
-          (
-            exists(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid)) &&
-            get(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid)).data.role == 'admin'
-          )
-        );
-    }
-
-    function isWorkspaceAdminForCreate(workspaceId) {
-      return isVerifiedUser() &&
-        workspaceExistsOrCreating(workspaceId) &&
-        (
-          isAdmin() ||
-          (
-            exists(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid)) &&
-            get(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid)).data.role == 'admin'
-          )
-        );
-    }
-
     function isMonthUnlocked(workspaceId, dateIso) {
       return !(dateIso[0:7] in get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.lockedMonths);
     }
@@ -113,26 +50,6 @@ service cloud.firestore {
     // -------------------------------------------------------------------------
     // Entity Validation Blueprints (create + update safe; no existing()/diff())
     // -------------------------------------------------------------------------
-    function isValidUserProfile(data, uid) {
-      return data.keys().hasAll(['uid', 'email', 'displayName', 'activeAccountId', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'email', 'displayName', 'activeAccountId', 'createdAt', 'updatedAt']) &&
-        data.uid is string && data.uid == uid && isValidId(data.uid) &&
-        data.email is string && data.email.size() >= 3 && data.email.size() <= 150 &&
-        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
-        data.activeAccountId is string && isValidId(data.activeAccountId) &&
-        data.createdAt is timestamp &&
-        data.updatedAt is timestamp;
-    }
-
-    function isValidAdminDoc(data, uid) {
-      return data.keys().hasAll(['uid', 'email', 'role', 'createdAt']) &&
-        data.keys().hasOnly(['uid', 'email', 'role', 'createdAt']) &&
-        data.uid is string && data.uid == uid && isValidId(data.uid) &&
-        data.email is string && data.email.size() >= 3 && data.email.size() <= 150 &&
-        data.role is string && data.role == 'admin' &&
-        data.createdAt is timestamp;
-    }
-
     function isValidWorkspace(data, workspaceId) {
       return data.keys().hasAll(['id', 'name', 'ownerUid', 'openingBalance', 'lockedMonths', 'seeded', 'createdAt', 'updatedAt']) &&
         data.keys().hasOnly(['id', 'name', 'ownerUid', 'openingBalance', 'lockedMonths', 'seeded', 'createdAt', 'updatedAt']) &&
@@ -146,33 +63,6 @@ service cloud.firestore {
         data.seeded is bool &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
-    }
-
-    function isValidWorkspaceMember(data, workspaceId, uid) {
-      return data.keys().hasAll(['uid', 'workspaceId', 'email', 'displayName', 'role', 'linkedAccountId', 'ownerUid', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'workspaceId', 'email', 'displayName', 'role', 'linkedAccountId', 'inviteId', 'ownerUid', 'createdAt', 'updatedAt']) &&
-        data.uid is string && data.uid == uid && isValidId(data.uid) &&
-        data.workspaceId is string && data.workspaceId == workspaceId && isValidId(data.workspaceId) &&
-        data.email is string && data.email.size() >= 3 && data.email.size() <= 150 &&
-        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
-        data.role is string && data.role in ['admin', 'member'] &&
-        data.linkedAccountId is string && isValidId(data.linkedAccountId) &&
-        (!('inviteId' in data) || isValidId(data.inviteId)) &&
-        data.ownerUid is string && isValidId(data.ownerUid) &&
-        data.createdAt is timestamp &&
-        data.updatedAt is timestamp;
-    }
-
-    function isValidWorkspaceInvite(data, workspaceId, inviteId) {
-      return data.keys().hasAll(['id', 'workspaceId', 'email', 'role', 'linkedAccountId', 'ownerUid', 'createdAt']) &&
-        data.keys().hasOnly(['id', 'workspaceId', 'email', 'role', 'linkedAccountId', 'ownerUid', 'createdAt']) &&
-        data.id is string && data.id == inviteId && isValidId(data.id) &&
-        data.workspaceId is string && data.workspaceId == workspaceId && isValidId(data.workspaceId) &&
-        data.email is string && data.email.size() >= 3 && data.email.size() <= 150 &&
-        data.role is string && data.role in ['admin', 'member'] &&
-        data.linkedAccountId is string && isValidId(data.linkedAccountId) &&
-        data.ownerUid is string && isValidId(data.ownerUid) &&
-        data.createdAt is timestamp;
     }
 
     function isValidCompanyAccount(data, workspaceId, accountId) {
@@ -339,62 +229,35 @@ service cloud.firestore {
     // Health Check Document (Single-document GET only)
     // -------------------------------------------------------------------------
     match /test/{docId} {
-      allow get: if isVerifiedUser() && docId == 'connection';
+      allow get: if docId == 'connection';
       allow list, write: if false;
     }
 
     // -------------------------------------------------------------------------
-    // Private User Profiles (PII Isolated)
+    // Disabled Legacy Auth Collections
     // -------------------------------------------------------------------------
     match /users/{uid} {
-      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
-      allow list: if isAdmin() && existing().uid is string;
-      allow create: if isValidId(uid) &&
-        isOwner(uid) &&
-        isValidUserProfile(incoming(), uid) &&
-        incoming().email.lower() == request.auth.token.email.lower() &&
-        incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
-      allow update: if isValidId(uid) &&
-        isValidUserProfile(incoming(), uid) &&
-        (isOwner(uid) || isAdmin()) &&
-        incoming().uid == existing().uid &&
-        incoming().email == existing().email &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'activeAccountId', 'updatedAt']);
-      allow delete: if isValidId(uid) && isBootstrapAdmin();
+      allow read, write: if false;
     }
 
-    // -------------------------------------------------------------------------
-    // Global Admin Registry
-    // -------------------------------------------------------------------------
     match /admins/{uid} {
-      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
-      allow list: if isAdmin() && existing().role == 'admin';
-      allow create: if isValidId(uid) &&
-        isValidAdminDoc(incoming(), uid) &&
-        incoming().createdAt == request.time &&
-        (isBootstrapAdmin() || isAdmin());
-      allow update: if false;
-      allow delete: if isValidId(uid) && isBootstrapAdmin();
+      allow read, write: if false;
     }
 
     // -------------------------------------------------------------------------
-    // Company Workspace Root + Subcollections
+    // Atlas Trails Workspace Root + Subcollections (No Sign-In Required)
     // -------------------------------------------------------------------------
     match /workspaces/{workspaceId} {
-      allow get: if isValidId(workspaceId) && (isAdmin() || isWorkspaceMember(workspaceId) || isGuest());
-      allow list: if isVerifiedUser() && (isAdmin() || existing().ownerUid == request.auth.uid);
+      allow get: if isValidId(workspaceId) && isAtlasWorkspace(workspaceId);
+      allow list: if false;
       allow create: if isValidId(workspaceId) &&
-        isAdmin() &&
+        isAtlasWorkspace(workspaceId) &&
         isValidWorkspace(incoming(), workspaceId) &&
-        incoming().ownerUid == request.auth.uid &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if isValidId(workspaceId) &&
+        isAtlasWorkspace(workspaceId) &&
         isValidWorkspace(incoming(), workspaceId) &&
-        isWorkspaceAdmin(workspaceId) &&
         incoming().id == existing().id &&
         incoming().ownerUid == existing().ownerUid &&
         incoming().createdAt == existing().createdAt &&
@@ -407,137 +270,89 @@ service cloud.firestore {
           // Action: Mark Seeded / Full Reset
           incoming().diff(existing()).affectedKeys().hasOnly(['openingBalance', 'lockedMonths', 'seeded', 'updatedAt'])
         );
-      allow delete: if isValidId(workspaceId) && isBootstrapAdmin();
+      allow delete: if isValidId(workspaceId) && isAtlasWorkspace(workspaceId);
 
-      // Workspace Authorized Members (Contains Email PII -> Admin or Self Only)
+      // Disabled legacy auth subcollections
       match /members/{uid} {
-        allow get: if isValidId(workspaceId) && isValidId(uid) &&
-          workspaceExists(workspaceId) &&
-          (isOwner(uid) || isWorkspaceAdmin(workspaceId));
-        allow list: if isValidId(workspaceId) &&
-          isWorkspaceAdmin(workspaceId) &&
-          existing().workspaceId == workspaceId;
-        allow create: if isValidId(workspaceId) && isValidId(uid) &&
-          isValidWorkspaceMember(incoming(), workspaceId, uid) &&
-          workspaceExistsOrCreating(workspaceId) &&
-          incoming().createdAt == request.time &&
-          incoming().updatedAt == request.time &&
-          (
-            (isWorkspaceAdminForCreate(workspaceId) && incoming().ownerUid == request.auth.uid) ||
-            (
-              isOwner(uid) &&
-              'inviteId' in incoming() &&
-              isValidId(incoming().inviteId) &&
-              incoming().ownerUid == request.auth.uid &&
-              incoming().email.lower() == request.auth.token.email.lower() &&
-              exists(/databases/$(database)/documents/workspaces/$(workspaceId)/invites/$(incoming().inviteId)) &&
-              get(/databases/$(database)/documents/workspaces/$(workspaceId)/invites/$(incoming().inviteId)).data.email.lower() == request.auth.token.email.lower() &&
-              incoming().role == get(/databases/$(database)/documents/workspaces/$(workspaceId)/invites/$(incoming().inviteId)).data.role
-            )
-          );
-        allow update: if isValidId(workspaceId) && isValidId(uid) &&
-          isValidWorkspaceMember(incoming(), workspaceId, uid) &&
-          isWorkspaceAdmin(workspaceId) &&
-          incoming().uid == existing().uid &&
-          incoming().workspaceId == existing().workspaceId &&
-          incoming().ownerUid == existing().ownerUid &&
-          incoming().createdAt == existing().createdAt &&
-          incoming().updatedAt == request.time &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'linkedAccountId', 'updatedAt']);
-        allow delete: if isValidId(workspaceId) && isValidId(uid) &&
-          (isBootstrapAdmin() || (isWorkspaceAdmin(workspaceId) && uid != request.auth.uid));
+        allow read, write: if false;
       }
 
-      // Workspace Google Email Invites (PII Isolated)
       match /invites/{inviteId} {
-        allow get: if isValidId(workspaceId) && isValidId(inviteId) &&
-          workspaceExists(workspaceId) &&
-          (isWorkspaceAdmin(workspaceId) || (isVerifiedUser() && existing().email.lower() == request.auth.token.email.lower()));
-        allow list: if isValidId(workspaceId) &&
-          workspaceExists(workspaceId) &&
-          existing().workspaceId == workspaceId &&
-          (isWorkspaceAdmin(workspaceId) || (isVerifiedUser() && existing().email == request.auth.token.email.lower()));
-        allow create: if isValidId(workspaceId) && isValidId(inviteId) &&
-          isWorkspaceAdmin(workspaceId) &&
-          isValidWorkspaceInvite(incoming(), workspaceId, inviteId) &&
-          incoming().ownerUid == request.auth.uid &&
-          incoming().createdAt == request.time;
-        allow update: if false;
-        allow delete: if isValidId(workspaceId) && isValidId(inviteId) && isWorkspaceAdmin(workspaceId);
+        allow read, write: if false;
       }
 
-      // Company Ledger Account Holders (Non-PII)
+      // Company Ledger Account Holders
       match /accounts/{accountId} {
         allow get: if isValidId(workspaceId) && isValidId(accountId) &&
-          isWorkspaceViewer(workspaceId) && existing().workspaceId == workspaceId;
+          isAtlasWorkspace(workspaceId) && workspaceExists(workspaceId) && existing().workspaceId == workspaceId;
         allow list: if isValidId(workspaceId) &&
-          isWorkspaceViewer(workspaceId) && existing().workspaceId == workspaceId;
+          isAtlasWorkspace(workspaceId) && workspaceExists(workspaceId) && existing().workspaceId == workspaceId;
         allow create: if isValidId(workspaceId) && isValidId(accountId) &&
-          isWorkspaceAdminForCreate(workspaceId) &&
+          isAtlasWorkspace(workspaceId) &&
+          workspaceExistsOrCreating(workspaceId) &&
           isValidCompanyAccount(incoming(), workspaceId, accountId) &&
-          incoming().ownerUid == request.auth.uid &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time;
         allow update: if isValidId(workspaceId) && isValidId(accountId) &&
+          isAtlasWorkspace(workspaceId) &&
           isValidCompanyAccount(incoming(), workspaceId, accountId) &&
-          isWorkspaceAdmin(workspaceId) &&
           incoming().id == existing().id &&
           incoming().workspaceId == existing().workspaceId &&
           incoming().ownerUid == existing().ownerUid &&
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'role', 'updatedAt']);
-        allow delete: if isValidId(workspaceId) && isValidId(accountId) && isBootstrapAdmin();
+        allow delete: if isValidId(workspaceId) && isValidId(accountId) && isAtlasWorkspace(workspaceId);
       }
 
-      // Isolated Account Emails (PII - Admin Read/Write Only)
+      // Account Contact Emails
       match /accountContacts/{accountId} {
         allow get: if isValidId(workspaceId) && isValidId(accountId) &&
-          isWorkspaceAdmin(workspaceId) && existing().workspaceId == workspaceId;
+          isAtlasWorkspace(workspaceId) && workspaceExists(workspaceId) && existing().workspaceId == workspaceId;
         allow list: if isValidId(workspaceId) &&
-          isWorkspaceAdmin(workspaceId) && existing().workspaceId == workspaceId;
+          isAtlasWorkspace(workspaceId) && workspaceExists(workspaceId) && existing().workspaceId == workspaceId;
         allow create: if isValidId(workspaceId) && isValidId(accountId) &&
-          isWorkspaceAdminForCreate(workspaceId) &&
+          isAtlasWorkspace(workspaceId) &&
+          workspaceExistsOrCreating(workspaceId) &&
           isValidAccountContact(incoming(), workspaceId, accountId) &&
           (
             exists(/databases/$(database)/documents/workspaces/$(workspaceId)/accounts/$(accountId)) ||
             existsAfter(/databases/$(database)/documents/workspaces/$(workspaceId)/accounts/$(accountId))
           ) &&
-          incoming().ownerUid == request.auth.uid &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time;
         allow update: if isValidId(workspaceId) && isValidId(accountId) &&
+          isAtlasWorkspace(workspaceId) &&
           isValidAccountContact(incoming(), workspaceId, accountId) &&
-          isWorkspaceAdmin(workspaceId) &&
           incoming().accountId == existing().accountId &&
           incoming().workspaceId == existing().workspaceId &&
           incoming().ownerUid == existing().ownerUid &&
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
           incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt']);
-        allow delete: if isValidId(workspaceId) && isValidId(accountId) && isBootstrapAdmin();
+        allow delete: if isValidId(workspaceId) && isValidId(accountId) && isAtlasWorkspace(workspaceId);
       }
 
       // Double-Entry Ledger Vouchers & Transactions
       match /transactions/{txId} {
         allow get: if isValidId(workspaceId) && isValidId(txId) &&
-          isWorkspaceViewer(workspaceId) && existing().workspaceId == workspaceId;
+          isAtlasWorkspace(workspaceId) && workspaceExists(workspaceId) && existing().workspaceId == workspaceId;
         allow list: if isValidId(workspaceId) &&
-          isWorkspaceViewer(workspaceId) && existing().workspaceId == workspaceId;
+          isAtlasWorkspace(workspaceId) && workspaceExists(workspaceId) && existing().workspaceId == workspaceId;
         allow create: if isValidId(workspaceId) && isValidId(txId) &&
-          isWorkspaceAdmin(workspaceId) &&
+          isAtlasWorkspace(workspaceId) &&
+          workspaceExists(workspaceId) &&
           isValidTransaction(incoming(), workspaceId, txId) &&
           (
             exists(/databases/$(database)/documents/workspaces/$(workspaceId)/accounts/$(incoming().accountId)) ||
             existsAfter(/databases/$(database)/documents/workspaces/$(workspaceId)/accounts/$(incoming().accountId))
           ) &&
           isMonthUnlocked(workspaceId, incoming().date) &&
-          incoming().ownerUid == request.auth.uid &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time;
         allow update: if isValidId(workspaceId) && isValidId(txId) &&
+          isAtlasWorkspace(workspaceId) &&
           isValidTransaction(incoming(), workspaceId, txId) &&
-          isWorkspaceAdmin(workspaceId) &&
           incoming().id == existing().id &&
           incoming().workspaceId == existing().workspaceId &&
           incoming().ownerUid == existing().ownerUid &&
@@ -553,25 +368,26 @@ service cloud.firestore {
               incoming().diff(existing()).affectedKeys().hasOnly(['category', 'payee', 'description', 'invoiceNumber', 'partyGstin', 'updatedAt']))
           );
         allow delete: if isValidId(workspaceId) && isValidId(txId) &&
-          (isBootstrapAdmin() || (isWorkspaceAdmin(workspaceId) && isMonthUnlocked(workspaceId, existing().date)));
+          isAtlasWorkspace(workspaceId) &&
+          isMonthUnlocked(workspaceId, existing().date);
       }
 
       // Vendor Bills & Client Receivable Invoices
       match /bills/{billId} {
         allow get: if isValidId(workspaceId) && isValidId(billId) &&
-          isWorkspaceViewer(workspaceId) && existing().workspaceId == workspaceId;
+          isAtlasWorkspace(workspaceId) && workspaceExists(workspaceId) && existing().workspaceId == workspaceId;
         allow list: if isValidId(workspaceId) &&
-          isWorkspaceViewer(workspaceId) && existing().workspaceId == workspaceId;
+          isAtlasWorkspace(workspaceId) && workspaceExists(workspaceId) && existing().workspaceId == workspaceId;
         allow create: if isValidId(workspaceId) && isValidId(billId) &&
-          isWorkspaceAdmin(workspaceId) &&
+          isAtlasWorkspace(workspaceId) &&
+          workspaceExists(workspaceId) &&
           isValidBill(incoming(), workspaceId, billId) &&
           incoming().paidAmount == 0 &&
-          incoming().ownerUid == request.auth.uid &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time;
         allow update: if isValidId(workspaceId) && isValidId(billId) &&
+          isAtlasWorkspace(workspaceId) &&
           isValidBill(incoming(), workspaceId, billId) &&
-          isWorkspaceAdmin(workspaceId) &&
           incoming().id == existing().id &&
           incoming().workspaceId == existing().workspaceId &&
           incoming().kind == existing().kind &&
@@ -582,34 +398,33 @@ service cloud.firestore {
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
           (
-            // Action: Settle / Pay installment (blocked once terminal Paid unless admin override)
+            // Action: Settle / Pay installment (blocked once terminal Paid)
             (existing().status != 'Paid' &&
               incoming().paidAmount >= existing().paidAmount &&
               incoming().diff(existing()).affectedKeys().hasOnly(['paidAmount', 'status', 'updatedAt'])) ||
-            // Action: Admin notes update
+            // Action: Notes update
             incoming().diff(existing()).affectedKeys().hasOnly(['notes', 'updatedAt'])
           );
-        allow delete: if isValidId(workspaceId) && isValidId(billId) &&
-          (isBootstrapAdmin() || isWorkspaceAdmin(workspaceId));
+        allow delete: if isValidId(workspaceId) && isValidId(billId) && isAtlasWorkspace(workspaceId);
       }
 
       // One-Time Locked Salaries (initialSalary immutable forever)
       match /salaries/{salaryId} {
         allow get: if isValidId(workspaceId) && isValidId(salaryId) &&
-          isWorkspaceViewer(workspaceId) && existing().workspaceId == workspaceId;
+          isAtlasWorkspace(workspaceId) && workspaceExists(workspaceId) && existing().workspaceId == workspaceId;
         allow list: if isValidId(workspaceId) &&
-          isWorkspaceViewer(workspaceId) && existing().workspaceId == workspaceId;
+          isAtlasWorkspace(workspaceId) && workspaceExists(workspaceId) && existing().workspaceId == workspaceId;
         allow create: if isValidId(workspaceId) && isValidId(salaryId) &&
-          isWorkspaceAdminForCreate(workspaceId) &&
+          isAtlasWorkspace(workspaceId) &&
+          workspaceExistsOrCreating(workspaceId) &&
           isValidSalary(incoming(), workspaceId, salaryId) &&
           incoming().revisions.size() == 0 &&
           incoming().currentSalary == incoming().initialSalary &&
-          incoming().ownerUid == request.auth.uid &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time;
         allow update: if isValidId(workspaceId) && isValidId(salaryId) &&
+          isAtlasWorkspace(workspaceId) &&
           isValidSalary(incoming(), workspaceId, salaryId) &&
-          isWorkspaceAdmin(workspaceId) &&
           incoming().id == existing().id &&
           incoming().workspaceId == existing().workspaceId &&
           incoming().employeeName == existing().employeeName &&
@@ -627,23 +442,22 @@ service cloud.firestore {
             (existing().initialSalary == 0 && incoming().currentSalary == 0 && incoming().revisions.size() == 0 &&
               incoming().diff(existing()).affectedKeys().hasOnly(['currentSalary', 'revisions', 'updatedAt']))
           );
-        allow delete: if isValidId(workspaceId) && isValidId(salaryId) &&
-          (isBootstrapAdmin() || (isWorkspaceAdmin(workspaceId) && !('linkedAccountId' in existing())));
+        allow delete: if isValidId(workspaceId) && isValidId(salaryId) && isAtlasWorkspace(workspaceId);
       }
 
       // Immutable Append-Only Audit Logs
       match /auditLogs/{logId} {
         allow get: if isValidId(workspaceId) && isValidId(logId) &&
-          isWorkspaceViewer(workspaceId) && existing().workspaceId == workspaceId;
+          isAtlasWorkspace(workspaceId) && workspaceExists(workspaceId) && existing().workspaceId == workspaceId;
         allow list: if isValidId(workspaceId) &&
-          isWorkspaceViewer(workspaceId) && existing().workspaceId == workspaceId;
+          isAtlasWorkspace(workspaceId) && workspaceExists(workspaceId) && existing().workspaceId == workspaceId;
         allow create: if isValidId(workspaceId) && isValidId(logId) &&
-          isWorkspaceAdminForCreate(workspaceId) &&
+          isAtlasWorkspace(workspaceId) &&
+          workspaceExistsOrCreating(workspaceId) &&
           isValidAuditLog(incoming(), workspaceId, logId) &&
-          incoming().ownerUid == request.auth.uid &&
           incoming().createdAt == request.time;
         allow update: if false;
-        allow delete: if isValidId(workspaceId) && isValidId(logId) && isBootstrapAdmin();
+        allow delete: if isValidId(workspaceId) && isValidId(logId) && isAtlasWorkspace(workspaceId);
       }
     }
   }

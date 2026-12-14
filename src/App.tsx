@@ -5,7 +5,6 @@ import {
   Download,
   FileSpreadsheet,
   LayoutDashboard,
-  LogOut,
   Plus,
   ReceiptIndianRupee,
   Settings,
@@ -25,7 +24,6 @@ import { ExecutiveSummaryView } from './components/ExecutiveSummaryView.tsx';
 import { FinancialReportsView } from './components/FinancialReportsView.tsx';
 import { useFirebaseWorkspace } from './components/FirebaseProvider.tsx';
 import { GstBillsView } from './components/GstBillsView.tsx';
-import { LoginWall } from './components/LoginWall.tsx';
 import { PaymentModesView } from './components/PaymentModesView.tsx';
 import { SalaryManagementView } from './components/SalaryManagementView.tsx';
 import { SecurityModal } from './components/SecurityModal.tsx';
@@ -37,8 +35,8 @@ import {
   computePeriodMetrics,
 } from './lib/finance.ts';
 import {
-  BOOTSTRAP_ADMIN_EMAIL,
   deleteTransactionInDb,
+  WORKSPACE_OWNER_UID,
 } from './lib/firestoreStore.ts';
 import type { AccountHolder, FinancialYearId, LedgerEntryType } from './lib/types.ts';
 
@@ -74,11 +72,8 @@ const NAV_ITEMS: NavItem[] = [
 
 export default function App() {
   const {
-    authReady,
-    firebaseUser,
-    accessLoading,
-    access,
-    authError,
+    ready,
+    initError,
     dataLoading,
     workspaceExists,
     accounts,
@@ -90,9 +85,6 @@ export default function App() {
     auditLogs,
     activeAccountId,
     setActiveAccountId,
-    signInWithGoogle,
-    signInAsGuest,
-    signOutUser,
     wipeAllDatabaseData,
     restoreDefaultWorkspace,
   } = useFirebaseWorkspace();
@@ -114,34 +106,21 @@ export default function App() {
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [addAccountModalOpen, setAddAccountModalOpen] = useState(false);
 
-  const isGuest = Boolean(access?.isGuest || firebaseUser?.isAnonymous);
-  const isWorkspaceAdmin = !isGuest && access?.workspaceRole === 'admin';
-
   const currentUser = useMemo<AccountHolder>(() => {
-    if (isGuest) {
-      return {
-        id: 'guest',
-        name: 'Guest Viewer',
-        username: 'guest',
-        email: '',
-        role: 'member',
-      };
-    }
     const found = accounts.find((a) => a.id === activeAccountId) ?? accounts[0];
     if (!found) {
       return {
-        id: 'admin-owner',
-        name: firebaseUser?.displayName || 'Workspace Admin',
+        id: 'nitin',
+        name: 'Workspace Admin',
         username: 'admin',
-        email: firebaseUser?.email || access?.userEmail || '',
-        role: isWorkspaceAdmin ? 'admin' : 'member',
+        email: '',
+        role: 'admin',
       };
     }
-    if (!isWorkspaceAdmin && found.role === 'admin') {
-      return { ...found, role: 'member' as const };
-    }
     return found;
-  }, [accounts, activeAccountId, isGuest, isWorkspaceAdmin, firebaseUser, access]);
+  }, [accounts, activeAccountId]);
+
+  const isWorkspaceAdmin = currentUser.role === 'admin';
 
   const accountSummaries = useMemo(
     () => computeAccountLedgerSummaries(accounts, transactions),
@@ -174,7 +153,6 @@ export default function App() {
   );
 
   async function handleDeleteTransaction(id: string) {
-    if (!firebaseUser) return;
     setAppError(null);
     const target = transactions.find((t) => t.id === id);
     if (!target) {
@@ -183,7 +161,7 @@ export default function App() {
     }
     try {
       await deleteTransactionInDb({
-        ownerUid: firebaseUser.uid,
+        ownerUid: WORKSPACE_OWNER_UID,
         actor: currentUser,
         tx: target,
         lockedMonths,
@@ -202,7 +180,7 @@ export default function App() {
     });
   }
 
-  if (!authReady || accessLoading) {
+  if (!ready) {
     return (
       <div className="min-h-screen bg-[#F5ECE0] text-[#2C1A15] flex items-center justify-center p-6">
         <div className="bg-[#FFFDF9] border border-[#E4D5C3] rounded-2xl shadow-atlas px-8 py-7 text-center space-y-3">
@@ -217,17 +195,23 @@ export default function App() {
     );
   }
 
-  if (!firebaseUser || !access?.authorized) {
+  if (initError) {
     return (
-      <LoginWall
-        signedInEmail={firebaseUser?.email}
-        accessReason={access?.reason}
-        authError={authError}
-        loading={accessLoading}
-        onGoogleSignIn={signInWithGoogle}
-        onGuestSignIn={signInAsGuest}
-        onSignOut={signOutUser}
-      />
+      <div className="min-h-screen bg-[#F5ECE0] text-[#2C1A15] flex items-center justify-center p-6">
+        <div className="max-w-md w-full bg-[#FFFDF9] border border-[#E4D5C3] rounded-2xl shadow-atlas px-7 py-6 text-center space-y-4">
+          <div className="flex justify-center">
+            <AtlasLogo size="md" />
+          </div>
+          <p className="text-xs font-medium text-[#9E2A2B]">{initError}</p>
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            className="h-9 px-4 rounded-xl bg-[#C45D28] hover:bg-[#A84B1D] text-xs font-semibold text-[#FFFDF9] cursor-pointer"
+          >
+            Retry Connection
+          </button>
+        </div>
+      </div>
     );
   }
 
@@ -243,12 +227,7 @@ export default function App() {
     }
   }
 
-  const ownerUid = firebaseUser.uid;
-  const userEmail = isGuest ? 'Guest (View-Only)' : (firebaseUser.email ?? access.userEmail);
-  const isBootstrapAdminUser =
-    !isGuest &&
-    isWorkspaceAdmin &&
-    (firebaseUser.email ?? access.userEmail).trim().toLowerCase() === BOOTSTRAP_ADMIN_EMAIL;
+  const ownerUid = WORKSPACE_OWNER_UID;
   const activeNav = NAV_ITEMS.find((item) => item.id === activeTab) ?? NAV_ITEMS[0];
 
   return (
@@ -297,14 +276,12 @@ export default function App() {
             <select
               id="sidebar-account-switch"
               value={currentUser.id}
-              disabled={!isWorkspaceAdmin || accounts.length === 0}
+              disabled={accounts.length === 0}
               onChange={(e) => setActiveAccountId(e.target.value)}
               className="w-full h-9 px-2.5 rounded-xl bg-[#FFFDF9] border border-[#E4D5C3] disabled:opacity-75 text-xs font-semibold text-[#2C1A15] focus:outline-none focus:ring-2 focus:ring-[#C45D28]"
             >
-              {isGuest || accounts.length === 0 ? (
-                <option value={currentUser.id}>
-                  {isGuest ? 'Guest (View-Only)' : 'No Accounts Yet'}
-                </option>
+              {accounts.length === 0 ? (
+                <option value={currentUser.id}>No Accounts Yet</option>
               ) : (
                 accounts.map((acc) => (
                   <option key={acc.id} value={acc.id}>
@@ -314,11 +291,11 @@ export default function App() {
               )}
             </select>
             <span className="text-[11px] text-[#F5ECE0]/75 block truncate">
-              {userEmail}
+              {isWorkspaceAdmin ? 'Admin · Full Edit Access' : 'Member · View-Only Access'}
             </span>
           </div>
 
-          {currentUser.role === 'admin' && (
+          {isWorkspaceAdmin && (
             <button
               type="button"
               onClick={() => setAddAccountModalOpen(true)}
@@ -329,24 +306,14 @@ export default function App() {
             </button>
           )}
 
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={() => setSettingsModalOpen(true)}
-              className="h-8 px-2 rounded-xl bg-white/10 hover:bg-white/20 text-[11px] font-semibold text-[#FFFDF9] flex items-center justify-center gap-1 cursor-pointer"
-            >
-              <Settings className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Settings</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => void signOutUser()}
-              className="h-8 px-2 rounded-xl bg-white/10 hover:bg-white/20 text-[11px] font-semibold text-[#F5ECE0] flex items-center justify-center gap-1 cursor-pointer"
-            >
-              <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Sign Out</span>
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => setSettingsModalOpen(true)}
+            className="w-full h-9 px-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-[11px] font-semibold text-[#FFFDF9] flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <Settings className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Company Settings</span>
+          </button>
         </div>
       </aside>
 
@@ -373,14 +340,12 @@ export default function App() {
               <select
                 aria-label="Switch active account"
                 value={currentUser.id}
-                disabled={!isWorkspaceAdmin || accounts.length === 0}
+                disabled={accounts.length === 0}
                 onChange={(e) => setActiveAccountId(e.target.value)}
                 className="lg:hidden h-9 px-2 rounded-xl border border-[#E4D5C3] bg-[#FFFDF9] disabled:opacity-70 text-xs font-semibold text-[#2C1A15]"
               >
-                {isGuest || accounts.length === 0 ? (
-                  <option value={currentUser.id}>
-                    {isGuest ? 'Guest (View)' : 'Empty DB'}
-                  </option>
+                {accounts.length === 0 ? (
+                  <option value={currentUser.id}>Empty DB</option>
                 ) : (
                   accounts.map((acc) => (
                     <option key={acc.id} value={acc.id}>
@@ -390,7 +355,7 @@ export default function App() {
                 )}
               </select>
 
-              {currentUser.role === 'admin' ? (
+              {isWorkspaceAdmin ? (
                 <>
                   <button
                     type="button"
@@ -422,7 +387,7 @@ export default function App() {
                 </>
               ) : (
                 <span className="text-xs font-medium text-[#6E5649] whitespace-nowrap px-2">
-                  {isGuest ? 'Guest · View-Only' : 'View-Only Access'}
+                  View-Only Access
                 </span>
               )}
 
@@ -452,15 +417,6 @@ export default function App() {
                 className="lg:hidden h-9 px-2.5 rounded-xl border border-[#E4D5C3] bg-[#FFFDF9] text-[#2C1A15] cursor-pointer"
               >
                 <Settings className="w-4 h-4" aria-hidden="true" />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => void signOutUser()}
-                aria-label="Sign out"
-                className="lg:hidden h-9 px-2.5 rounded-xl border border-[#E4D5C3] bg-[#FFFDF9] text-[#2C1A15] cursor-pointer"
-              >
-                <LogOut className="w-4 h-4" aria-hidden="true" />
               </button>
             </div>
           </div>
@@ -693,7 +649,7 @@ export default function App() {
       </div>
 
       {/* Mobile Bottom-Right Floating Action Button (FAB) */}
-      {currentUser.role === 'admin' && accounts.length > 0 && (
+      {isWorkspaceAdmin && accounts.length > 0 && (
         <button
           type="button"
           onClick={openQuickEntryDrawer}
@@ -704,7 +660,7 @@ export default function App() {
         </button>
       )}
 
-      {entryModalState.open && currentUser.role === 'admin' && accounts.length > 0 && (
+      {entryModalState.open && isWorkspaceAdmin && accounts.length > 0 && (
         <EntryModal
           accounts={accounts}
           currentUser={currentUser}
@@ -725,11 +681,8 @@ export default function App() {
 
       {settingsModalOpen && (
         <SecurityModal
-          accounts={accounts}
           currentUser={currentUser}
           ownerUid={ownerUid}
-          userEmail={userEmail}
-          isBootstrapAdmin={isBootstrapAdminUser}
           workspaceExists={workspaceExists}
           openingBalance={openingBalance}
           transactions={transactions}
@@ -741,7 +694,7 @@ export default function App() {
         />
       )}
 
-      {addAccountModalOpen && currentUser.role === 'admin' && (
+      {addAccountModalOpen && isWorkspaceAdmin && (
         <AddAccountModal
           ownerUid={ownerUid}
           actor={currentUser}
