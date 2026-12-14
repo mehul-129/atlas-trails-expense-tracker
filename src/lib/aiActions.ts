@@ -31,7 +31,6 @@ export type AiAction =
   | {
       kind: 'create_account';
       name: string;
-      designation: string;
       email?: string;
       role?: 'admin' | 'member';
       initialSalary?: number;
@@ -204,7 +203,6 @@ export function applyAiActions(
         suffix += 1;
       }
 
-      const designation = String(action.designation ?? '').trim().slice(0, 80) || 'Account Holder';
       const role = action.role === 'admin' ? 'admin' : 'member';
       const emailCandidate = String(action.email ?? '').trim().slice(0, 100);
       const email = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailCandidate)
@@ -222,12 +220,11 @@ export function applyAiActions(
         username: id,
         email,
         role,
-        designation,
       };
       const newSalary: SalaryRecord = {
         id: `sal-${id}`,
         employeeName: name,
-        roleTitle: `${designation} (${role === 'admin' ? 'Admin' : 'Account Holder'})`,
+        roleTitle: role === 'admin' ? 'Admin' : 'Member',
         linkedAccountId: id,
         initialSalary,
         currentSalary: initialSalary,
@@ -240,7 +237,7 @@ export function applyAiActions(
       salaries = [...salaries, newSalary];
       applied.push({
         kind: 'create_account',
-        summary: `Created ${role === 'admin' ? 'Admin' : 'Account Holder'} account for ${name} (${designation}) with ₹${initialSalary.toLocaleString('en-IN')} salary`,
+        summary: `Created ${role === 'admin' ? 'Admin' : 'Member'} account for ${name} with ₹${initialSalary.toLocaleString('en-IN')} salary`,
       });
       continue;
     }

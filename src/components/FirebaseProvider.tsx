@@ -228,7 +228,6 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
             name: string;
             username: string;
             role: 'admin' | 'member';
-            designation: string;
           };
           return {
             id: data.id || d.id,
@@ -236,7 +235,6 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
             username: data.username,
             email: '',
             role: data.role === 'admin' ? 'admin' : 'member',
-            designation: data.designation,
           };
         });
         setRawAccounts(sortAccounts(list));

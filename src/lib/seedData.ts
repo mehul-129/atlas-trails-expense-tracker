@@ -11,7 +11,6 @@ export const FIXED_ACCOUNT_HOLDERS: AccountHolder[] = [
     username: 'nitin',
     email: 'nitin@atlastrails.in',
     role: 'admin',
-    designation: 'Director & Finance Admin',
   },
   {
     id: 'rahul',
@@ -19,7 +18,6 @@ export const FIXED_ACCOUNT_HOLDERS: AccountHolder[] = [
     username: 'rahul',
     email: 'rahul@atlastrails.in',
     role: 'member',
-    designation: 'Operations & Fleet Lead',
   },
   {
     id: 'ritika',
@@ -27,7 +25,6 @@ export const FIXED_ACCOUNT_HOLDERS: AccountHolder[] = [
     username: 'ritika',
     email: 'ritika@atlastrails.in',
     role: 'admin',
-    designation: 'Stays & Finance Admin',
   },
   {
     id: 'amit',
@@ -35,7 +32,6 @@ export const FIXED_ACCOUNT_HOLDERS: AccountHolder[] = [
     username: 'amit',
     email: 'amit@atlastrails.in',
     role: 'member',
-    designation: 'Expeditions & Field Ops',
   },
 ];
 
@@ -47,7 +43,7 @@ export const INITIAL_SEED_SALARIES: SalaryRecord[] = [
   {
     id: 'sal-nitin',
     employeeName: 'Nitin',
-    roleTitle: 'Director & Finance Admin (Account Holder)',
+    roleTitle: 'Admin',
     linkedAccountId: 'nitin',
     initialSalary: 0,
     currentSalary: 0,
@@ -58,7 +54,7 @@ export const INITIAL_SEED_SALARIES: SalaryRecord[] = [
   {
     id: 'sal-rahul',
     employeeName: 'Rahul',
-    roleTitle: 'Operations & Fleet Lead (Account Holder)',
+    roleTitle: 'Member',
     linkedAccountId: 'rahul',
     initialSalary: 0,
     currentSalary: 0,
@@ -69,7 +65,7 @@ export const INITIAL_SEED_SALARIES: SalaryRecord[] = [
   {
     id: 'sal-ritika',
     employeeName: 'Ritika',
-    roleTitle: 'Stays & Guest Experience (Account Holder)',
+    roleTitle: 'Admin',
     linkedAccountId: 'ritika',
     initialSalary: 0,
     currentSalary: 0,
@@ -80,7 +76,7 @@ export const INITIAL_SEED_SALARIES: SalaryRecord[] = [
   {
     id: 'sal-amit',
     employeeName: 'Amit',
-    roleTitle: 'Expeditions & Field Ops (Account Holder)',
+    roleTitle: 'Member',
     linkedAccountId: 'amit',
     initialSalary: 0,
     currentSalary: 0,

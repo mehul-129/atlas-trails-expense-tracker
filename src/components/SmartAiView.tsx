@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { AlertTriangle, CheckCircle2, Play, RotateCcw, Sparkles } from 'lucide-react';
 import type { AiAction, AppliedAiActionResult } from '../lib/aiActions.ts';
 import { applyAiActionsToDb } from '../lib/firestoreStore.ts';
+import { smartInterpretCommand } from '../lib/smartAiParser.ts';
 import type { AccountHolder, LedgerTransaction, SalaryRecord } from '../lib/types.ts';
 
 interface SmartAiViewProps {
@@ -27,7 +28,7 @@ interface AiExecutionRecord {
 
 const EXAMPLE_PROMPTS = [
   'Rahul spent ₹4,500 via GPay at Kaza Eco Lodge for Spiti stay today, and Nitin took ₹20,000 cash for Jaipur trip float',
-  'Add a new company account for Mehul as Operations Manager, set opening cash balance to ₹1,50,000, and log ₹12,000 taken via NetBanking by Mehul',
+  'Add a new company account for Mehul, set opening cash balance to ₹1,50,000, and log ₹12,000 taken via NetBanking by Mehul',
   'Received ₹85,000 via NetBanking from Client Booking #AT-512 for Leh tour package',
 ];
 
@@ -71,34 +72,22 @@ export function SmartAiView({
 
     setLoading(true);
     try {
-      const res = await fetch('/api/ai/command', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Atlas-Account': currentUser.id,
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const data = smartInterpretCommand({
+        prompt: trimmed,
+        mode: 'command',
+        actor: currentUser,
+        todayIso,
+        store: {
+          accounts,
+          openingBalance,
+          transactions,
+          salaries,
+          lockedMonths,
         },
-        body: JSON.stringify({
-          prompt: trimmed,
-          autoApply: false,
-          stateless: true,
-          mode: 'command',
-          actor: currentUser,
-          store: {
-            accounts,
-            openingBalance,
-            transactions,
-            salaries,
-            lockedMonths,
-          },
-        }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error ?? 'Smart AI request failed.');
-        return;
-      }
 
-      const actions: AiAction[] = Array.isArray(data.actions) ? data.actions : [];
+      const actions: AiAction[] = data.actions;
 
       if (autoApply && actions.length > 0) {
         const exec = await applyAiActionsToDb({
@@ -193,7 +182,7 @@ export function SmartAiView({
   function describeAction(action: AiAction): string {
     switch (action.kind) {
       case 'create_account':
-        return `Create Account: ${action.name} (${action.designation}, ${action.role === 'admin' ? 'Admin' : 'Account Holder'})`;
+        return `Create Account: ${action.name} (${action.role === 'admin' ? 'Admin' : 'Member'})`;
       case 'create_transaction':
         return `${action.type.toUpperCase()} ₹${Number(action.amount).toLocaleString('en-IN')} · ${action.accountName} · ${action.paymentMode} · ${action.payee}`;
       case 'delete_transaction':

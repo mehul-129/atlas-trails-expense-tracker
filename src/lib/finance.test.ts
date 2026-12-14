@@ -253,7 +253,6 @@ test('computeAccountLedgerSummaries supports newly added company accounts dynami
       username: 'mehul',
       email: 'mehul@atlastrails.in',
       role: 'member' as const,
-      designation: 'Fleet Operations',
     },
   ];
   const summaries = computeAccountLedgerSummaries(extended, [

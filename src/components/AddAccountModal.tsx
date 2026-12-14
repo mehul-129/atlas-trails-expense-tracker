@@ -17,7 +17,6 @@ export function AddAccountModal({
   onClose,
 }: AddAccountModalProps) {
   const [name, setName] = useState('');
-  const [designation, setDesignation] = useState('');
   const [email, setEmail] = useState('');
   const [role, setRole] = useState<AccountRole>('member');
   const [initialSalary, setInitialSalary] = useState('0');
@@ -30,10 +29,6 @@ export function AddAccountModal({
 
     if (name.trim().length < 2) {
       setError('Account holder name must be at least 2 characters.');
-      return;
-    }
-    if (designation.trim().length < 2) {
-      setError('Designation / Role title is required.');
       return;
     }
     const parsedSalary = initialSalary.trim() === '' ? 0 : Number(initialSalary);
@@ -49,7 +44,6 @@ export function AddAccountModal({
         actor,
         existingAccounts,
         name: name.trim(),
-        designation: designation.trim(),
         email: email.trim(),
         role,
         initialSalary: parsedSalary,
@@ -102,39 +96,19 @@ export function AddAccountModal({
             </div>
           )}
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label htmlFor="acc-name" className="block text-xs font-semibold text-[#2C1A15] mb-1.5">
-                Full / Display Name
-              </label>
-              <input
-                id="acc-name"
-                type="text"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="e.g. Mehul"
-                className="w-full h-10 px-3 rounded-xl border border-[#E4D5C3] bg-[#FFFDF9] text-sm text-[#2C1A15] focus:outline-none focus:ring-2 focus:ring-[#C45D28]/30 focus:border-[#C45D28]"
-                required
-              />
-            </div>
-
-            <div>
-              <label
-                htmlFor="acc-designation"
-                className="block text-xs font-semibold text-[#2C1A15] mb-1.5"
-              >
-                Designation / Role Title
-              </label>
-              <input
-                id="acc-designation"
-                type="text"
-                value={designation}
-                onChange={(e) => setDesignation(e.target.value)}
-                placeholder="e.g. Operations Manager"
-                className="w-full h-10 px-3 rounded-xl border border-[#E4D5C3] bg-[#FFFDF9] text-sm text-[#2C1A15] focus:outline-none focus:ring-2 focus:ring-[#C45D28]/30 focus:border-[#C45D28]"
-                required
-              />
-            </div>
+          <div>
+            <label htmlFor="acc-name" className="block text-xs font-semibold text-[#2C1A15] mb-1.5">
+              Full / Display Name
+            </label>
+            <input
+              id="acc-name"
+              type="text"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="e.g. Mehul"
+              className="w-full h-10 px-3 rounded-xl border border-[#E4D5C3] bg-[#FFFDF9] text-sm text-[#2C1A15] focus:outline-none focus:ring-2 focus:ring-[#C45D28]/30 focus:border-[#C45D28]"
+              required
+            />
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

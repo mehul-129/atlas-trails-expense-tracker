@@ -41,7 +41,6 @@ test('applyAiActions can create a new account and immediately log transactions a
       {
         kind: 'create_account',
         name: 'Mehul',
-        designation: 'Operations Lead',
         role: 'member',
         initialSalary: 0,
       },

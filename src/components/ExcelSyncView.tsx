@@ -12,6 +12,7 @@ import {
   mapAndValidateExcelRows,
 } from '../lib/finance.ts';
 import { applyAiActionsToDb, bulkCreateTransactionsInDb } from '../lib/firestoreStore.ts';
+import { smartInterpretExcelRows } from '../lib/smartAiParser.ts';
 import type {
   AccountHolder,
   AccountLedgerSummary,
@@ -27,7 +28,7 @@ import type {
 
 interface AiExcelPreview {
   sheetSummary: string;
-  newAccounts: Array<{ name: string; designation: string; role: 'admin' | 'member' }>;
+  newAccounts: Array<{ name: string; role: 'admin' | 'member' }>;
   rows: Array<{
     rowNumber: number;
     date: string;
@@ -151,47 +152,27 @@ export function ExcelSyncView({
     setStatusMessage(null);
     setAiAnalyzing(true);
     try {
-      const res = await fetch('/api/ai/excel', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Atlas-Account': currentUser.id,
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const preview: AiExcelPreview = smartInterpretExcelRows({
+        fileName,
+        headers,
+        rawRows,
+        actor: currentUser,
+        todayIso,
+        store: {
+          accounts,
+          openingBalance,
+          transactions,
+          salaries,
+          lockedMonths,
         },
-        body: JSON.stringify({
-          fileName,
-          headers,
-          rows: rawRows,
-          autoApply: false,
-          stateless: true,
-          actor: currentUser,
-          store: {
-            accounts,
-            openingBalance,
-            transactions,
-            salaries,
-            lockedMonths,
-          },
-        }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setStatusMessage({ type: 'err', text: data.error ?? 'Smart AI could not analyze this file.' });
-        return;
-      }
-
-      const preview: AiExcelPreview = {
-        sheetSummary: data.sheetSummary ?? `Analyzed ${rawRows.length} rows.`,
-        newAccounts: Array.isArray(data.newAccounts) ? data.newAccounts : [],
-        rows: Array.isArray(data.rows) ? data.rows : [],
-        skippedRows: Array.isArray(data.skippedRows) ? data.skippedRows : [],
-      };
 
       if (autoApply && (preview.newAccounts.length > 0 || preview.rows.length > 0)) {
         const actions: AiAction[] = [
           ...preview.newAccounts.map((acc) => ({
             kind: 'create_account' as const,
             name: acc.name,
-            designation: acc.designation,
             role: acc.role,
             initialSalary: 0,
           })),
@@ -258,7 +239,6 @@ export function ExcelSyncView({
         ...aiPreview.newAccounts.map((acc) => ({
           kind: 'create_account' as const,
           name: acc.name,
-          designation: acc.designation,
           role: acc.role,
           initialSalary: 0,
         })),
@@ -521,7 +501,7 @@ export function ExcelSyncView({
           {aiPreview.newAccounts.length > 0 && (
             <div className="p-3 rounded-xl bg-[#EAF4EC] border border-[#C8E2CE] text-xs text-[#2E6F40]">
               <strong>New company accounts detected:</strong>{' '}
-              {aiPreview.newAccounts.map((a) => `${a.name} (${a.designation})`).join(', ')} — will be created automatically on apply.
+              {aiPreview.newAccounts.map((a) => `${a.name} (${a.role === 'admin' ? 'Admin' : 'Member'})`).join(', ')} — will be created automatically on apply.
             </div>
           )}
 

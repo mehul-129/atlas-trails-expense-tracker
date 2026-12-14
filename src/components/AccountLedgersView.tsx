@@ -236,7 +236,7 @@ export function AccountLedgersView({
                         {summary.account.name}
                       </h3>
                       <p className="text-[11px] text-[#6E5649] truncate">
-                        {summary.account.designation} · {summary.transactionCount}{' '}
+                        {summary.account.role === 'admin' ? 'Admin' : 'Member'} · {summary.transactionCount}{' '}
                         {summary.transactionCount === 1 ? 'entry' : 'entries'}
                       </p>
                     </div>

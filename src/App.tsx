@@ -125,7 +125,6 @@ export default function App() {
         username: 'guest',
         email: '',
         role: 'member',
-        designation: 'Guest (View-Only)',
       };
     }
     const found = accounts.find((a) => a.id === activeAccountId) ?? accounts[0];
@@ -136,7 +135,6 @@ export default function App() {
         username: 'admin',
         email: firebaseUser?.email || access?.userEmail || '',
         role: isWorkspaceAdmin ? 'admin' : 'member',
-        designation: 'Empty Database',
       };
     }
     if (!isWorkspaceAdmin && found.role === 'admin') {

@@ -65,7 +65,6 @@ export interface AccountHolder {
   username: string;
   email: string;
   role: AccountRole;
-  designation: string;
 }
 
 export interface LedgerTransaction {

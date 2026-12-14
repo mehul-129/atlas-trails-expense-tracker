@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Banknote, ChevronDown, ChevronUp, CreditCard, Landmark, Smartphone, Sparkles, X } from 'lucide-react';
 import { createTransactionInDb } from '../lib/firestoreStore.ts';
+import { smartInterpretCommand } from '../lib/smartAiParser.ts';
 import {
   EXPENSE_CATEGORIES,
   PAYMENT_MODES,
@@ -106,36 +107,21 @@ export function EntryModal({
     }
     setAiFilling(true);
     try {
-      const res = await fetch('/api/ai/command', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Atlas-Account': currentUser.id,
+      const data = smartInterpretCommand({
+        prompt: aiNote.trim(),
+        mode: 'single_entry',
+        actor: currentUser,
+        todayIso: today,
+        store: {
+          accounts,
+          openingBalance,
+          transactions: existingTransactions,
+          salaries,
+          lockedMonths,
         },
-        body: JSON.stringify({
-          prompt: aiNote.trim(),
-          autoApply: false,
-          stateless: true,
-          mode: 'single_entry',
-          actor: currentUser,
-          store: {
-            accounts,
-            openingBalance,
-            transactions: existingTransactions,
-            salaries,
-            lockedMonths,
-          },
-        }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error ?? 'Smart AI could not parse this entry.');
-        return;
-      }
-      const txAction = Array.isArray(data.actions)
-        ? data.actions.find((a: { kind?: string }) => a.kind === 'create_transaction')
-        : null;
-      if (!txAction) {
+      const txAction = data.actions.find((a) => a.kind === 'create_transaction');
+      if (!txAction || txAction.kind !== 'create_transaction') {
         setError('Smart AI could not detect a transaction in that note. Try including amount and payee.');
         return;
       }
@@ -159,7 +145,7 @@ export function EntryModal({
       if (txAction.payee) setPayee(String(txAction.payee));
       if (txAction.description) setDescription(String(txAction.description));
     } catch {
-      setError('Network error while running Smart AI quick fill.');
+      setError('Smart AI could not parse this entry.');
     } finally {
       setAiFilling(false);
     }

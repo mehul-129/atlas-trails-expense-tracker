@@ -176,14 +176,13 @@ service cloud.firestore {
     }
 
     function isValidCompanyAccount(data, workspaceId, accountId) {
-      return data.keys().hasAll(['id', 'workspaceId', 'name', 'username', 'role', 'designation', 'ownerUid', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'workspaceId', 'name', 'username', 'role', 'designation', 'ownerUid', 'createdAt', 'updatedAt']) &&
+      return data.keys().hasAll(['id', 'workspaceId', 'name', 'username', 'role', 'ownerUid', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'workspaceId', 'name', 'username', 'role', 'ownerUid', 'createdAt', 'updatedAt']) &&
         data.id is string && data.id == accountId && isValidId(data.id) &&
         data.workspaceId is string && data.workspaceId == workspaceId && isValidId(data.workspaceId) &&
         data.name is string && data.name.size() >= 2 && data.name.size() <= 60 &&
         data.username is string && data.username.size() >= 1 && data.username.size() <= 64 && isValidId(data.username) &&
         data.role is string && data.role in ['admin', 'member'] &&
-        data.designation is string && data.designation.size() >= 2 && data.designation.size() <= 80 &&
         data.ownerUid is string && isValidId(data.ownerUid) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -487,7 +486,7 @@ service cloud.firestore {
           incoming().ownerUid == existing().ownerUid &&
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'designation', 'role', 'updatedAt']);
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'role', 'updatedAt']);
         allow delete: if isValidId(workspaceId) && isValidId(accountId) && isBootstrapAdmin();
       }
 

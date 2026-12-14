@@ -268,11 +268,6 @@
           "type": "string",
           "enum": ["admin", "member"]
         },
-        "designation": {
-          "type": "string",
-          "minLength": 2,
-          "maxLength": 80
-        },
         "ownerUid": {
           "type": "string",
           "minLength": 1,
@@ -294,7 +289,6 @@
         "name",
         "username",
         "role",
-        "designation",
         "ownerUid",
         "createdAt",
         "updatedAt"

@@ -485,7 +485,6 @@ async function seedWorkspaceBatch(user: User, email: string, displayName: string
         name: acc.name,
         username: acc.username,
         role: acc.role,
-        designation: acc.designation,
         ownerUid: user.uid,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -622,13 +621,11 @@ export async function createCompanyAccountInDb(params: {
   actor: AccountHolder;
   existingAccounts: AccountHolder[];
   name: string;
-  designation: string;
   email: string;
   role: AccountRole;
   initialSalary: number;
 }): Promise<{ account: AccountHolder; salary: SalaryRecord }> {
   const name = clampStr(params.name, 60);
-  const designation = clampStr(params.designation, 80);
   const baseSlug = sanitizeId(name, 'member').slice(0, 48);
 
   const duplicateName = params.existingAccounts.find(
@@ -658,12 +655,11 @@ export async function createCompanyAccountInDb(params: {
     username: id,
     email,
     role: params.role === 'admin' ? 'admin' : 'member',
-    designation,
   };
   const salary: SalaryRecord = {
     id: `sal-${id}`,
     employeeName: name,
-    roleTitle: `${designation} (${account.role === 'admin' ? 'Admin' : 'Account Holder'})`,
+    roleTitle: account.role === 'admin' ? 'Admin' : 'Member',
     linkedAccountId: id,
     initialSalary: roundedSalary,
     currentSalary: roundedSalary,
@@ -726,7 +722,6 @@ export async function createCompanyAccountInDb(params: {
     name,
     username: id,
     role: account.role,
-    designation,
     ownerUid: params.ownerUid,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
@@ -758,7 +753,7 @@ export async function createCompanyAccountInDb(params: {
   const audit = buildAuditDoc({
     actor: params.actor,
     action: 'Account Created',
-    details: `Added ${account.role} account for ${name} (${designation}) with ₹${roundedSalary.toLocaleString('en-IN')} initial salary.`,
+    details: `Added ${account.role} account for ${name} with ₹${roundedSalary.toLocaleString('en-IN')} initial salary.`,
     reference: id,
     ownerUid: params.ownerUid,
   });
@@ -1592,7 +1587,6 @@ export async function applyAiActionsToDb(params: {
           name: clampStr(acc.name, 60),
           username: sanitizeId(acc.username, 'acc'),
           role: acc.role === 'admin' ? 'admin' : 'member',
-          designation: clampStr(acc.designation, 80),
           ownerUid: params.ownerUid,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),

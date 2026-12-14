@@ -152,7 +152,7 @@ export function LoginWall({
                       {previewMember.name}
                     </span>
                     <span className="text-[11px] text-[#6E5649] block truncate">
-                      {previewMember.designation}
+                      {previewMember.role === 'admin' ? 'Company Admin' : 'Company Member'}
                     </span>
                   </div>
                   <span

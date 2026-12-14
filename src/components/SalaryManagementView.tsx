@@ -46,10 +46,6 @@ export function SalaryManagementView({
       setFormMsg({ type: 'err', text: 'Employee name is required.' });
       return;
     }
-    if (!roleTitle.trim()) {
-      setFormMsg({ type: 'err', text: 'Role / Designation is required.' });
-      return;
-    }
     const num = Number(initialSalary);
     if (!Number.isFinite(num) || num < 0) {
       setFormMsg({ type: 'err', text: 'Initial salary must be ₹0 or greater.' });
@@ -63,7 +59,7 @@ export function SalaryManagementView({
         actor: currentUser,
         existingSalaries: salaries,
         employeeName: employeeName.trim(),
-        roleTitle: roleTitle.trim(),
+        roleTitle: roleTitle.trim() || 'Staff',
         initialSalary: num,
       });
       setEmployeeName('');
@@ -199,16 +195,15 @@ export function SalaryManagementView({
 
             <div>
               <label htmlFor="sal-role" className="block text-xs font-semibold text-[#2C1A15] mb-1">
-                Role / Designation
+                Group / Note (Optional)
               </label>
               <input
                 id="sal-role"
                 type="text"
                 value={roleTitle}
                 onChange={(e) => setRoleTitle(e.target.value)}
-                placeholder="e.g. Fleet Coordinator"
+                placeholder="e.g. Staff or Field"
                 className="w-full h-10 px-3 rounded-xl border border-[#E4D5C3] bg-[#FFFDF9] text-sm text-[#2C1A15] focus:outline-none focus:border-[#C45D28]"
-                required
               />
             </div>
 
@@ -263,7 +258,7 @@ export function SalaryManagementView({
             <thead>
               <tr className="border-b border-[#E4D5C3] bg-[#F5ECE0]/75 text-[11px] font-semibold uppercase tracking-wide text-[#6E5649]">
                 <th className="py-3 px-4">Employee / Account Holder</th>
-                <th className="py-3 px-4">Role / Designation</th>
+                <th className="py-3 px-4">Group</th>
                 <th className="py-3 px-4 text-right">Initial Locked (₹)</th>
                 <th className="py-3 px-4 text-right">Current Monthly (₹)</th>
                 <th className="py-3 px-4">Lock Status</th>

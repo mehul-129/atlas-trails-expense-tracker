@@ -151,7 +151,7 @@ export function exportAllDataToExcel(
 
   const summaryRows = accountSummaries.map((s) => ({
     Account_Holder: s.account.name,
-    Designation: s.account.designation,
+    Access: s.account.role === 'admin' ? 'Admin' : 'Member',
     Money_Taken_From_Company: s.moneyTakenFromCompany,
     Money_Given_Or_Spent: s.moneyGivenOrSpentForCompany,
     Net_Amount: s.netAmount,
@@ -190,7 +190,7 @@ export function exportAllDataToExcel(
 
   const salaryRows = salaries.map((sal) => ({
     Employee: sal.employeeName,
-    Role: sal.roleTitle,
+    Group: sal.roleTitle,
     Initial_Locked_Salary: sal.initialSalary,
     Current_Monthly_Salary: sal.currentSalary,
     Revisions_Count: sal.revisions.length,
@@ -335,7 +335,7 @@ export function exportReportWorkbook(
 
   const memberRows = params.accountSummaries.map((s) => ({
     Account_Holder: s.account.name,
-    Designation: s.account.designation,
+    Access: s.account.role === 'admin' ? 'Admin' : 'Member',
     Money_Taken_From_Company: s.moneyTakenFromCompany,
     Money_Given_Or_Spent: s.moneyGivenOrSpentForCompany,
     Net_Balance: s.netAmount,
