@@ -36,9 +36,11 @@ import {
   computeCompanyCashSummary,
   computePeriodMetrics,
 } from './lib/finance.ts';
-import { deleteTransactionInDb } from './lib/firestoreStore.ts';
-import { FIXED_ACCOUNT_HOLDERS } from './lib/seedData.ts';
-import type { FinancialYearId, LedgerEntryType } from './lib/types.ts';
+import {
+  BOOTSTRAP_ADMIN_EMAIL,
+  deleteTransactionInDb,
+} from './lib/firestoreStore.ts';
+import type { AccountHolder, FinancialYearId, LedgerEntryType } from './lib/types.ts';
 
 type ActiveTab =
   | 'executive'
@@ -78,6 +80,7 @@ export default function App() {
     access,
     authError,
     dataLoading,
+    workspaceExists,
     accounts,
     openingBalance,
     lockedMonths,
@@ -88,10 +91,14 @@ export default function App() {
     activeAccountId,
     setActiveAccountId,
     signInWithGoogle,
+    signInAsGuest,
     signOutUser,
+    wipeAllDatabaseData,
+    restoreDefaultWorkspace,
   } = useFirebaseWorkspace();
 
   const [appError, setAppError] = useState<string | null>(null);
+  const [restoringWorkspace, setRestoringWorkspace] = useState(false);
   const [activeTab, setActiveTab] = useState<ActiveTab>('executive');
   const [selectedAccountId, setSelectedAccountId] = useState<string>('ALL');
   const [selectedFy, setSelectedFy] = useState<FinancialYearId>('FY2026-27');
@@ -107,15 +114,36 @@ export default function App() {
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [addAccountModalOpen, setAddAccountModalOpen] = useState(false);
 
-  const isWorkspaceAdmin = access?.workspaceRole === 'admin';
+  const isGuest = Boolean(access?.isGuest || firebaseUser?.isAnonymous);
+  const isWorkspaceAdmin = !isGuest && access?.workspaceRole === 'admin';
 
-  const currentUser = useMemo(() => {
-    const found = accounts.find((a) => a.id === activeAccountId) ?? accounts[0] ?? FIXED_ACCOUNT_HOLDERS[0];
+  const currentUser = useMemo<AccountHolder>(() => {
+    if (isGuest) {
+      return {
+        id: 'guest',
+        name: 'Guest Viewer',
+        username: 'guest',
+        email: '',
+        role: 'member',
+        designation: 'Guest (View-Only)',
+      };
+    }
+    const found = accounts.find((a) => a.id === activeAccountId) ?? accounts[0];
+    if (!found) {
+      return {
+        id: 'admin-owner',
+        name: firebaseUser?.displayName || 'Workspace Admin',
+        username: 'admin',
+        email: firebaseUser?.email || access?.userEmail || '',
+        role: isWorkspaceAdmin ? 'admin' : 'member',
+        designation: 'Empty Database',
+      };
+    }
     if (!isWorkspaceAdmin && found.role === 'admin') {
       return { ...found, role: 'member' as const };
     }
     return found;
-  }, [accounts, activeAccountId, isWorkspaceAdmin]);
+  }, [accounts, activeAccountId, isGuest, isWorkspaceAdmin, firebaseUser, access]);
 
   const accountSummaries = useMemo(
     () => computeAccountLedgerSummaries(accounts, transactions),
@@ -199,13 +227,30 @@ export default function App() {
         authError={authError}
         loading={accessLoading}
         onGoogleSignIn={signInWithGoogle}
+        onGuestSignIn={signInAsGuest}
         onSignOut={signOutUser}
       />
     );
   }
 
+  async function handleRestoreWorkspaceClick() {
+    setAppError(null);
+    setRestoringWorkspace(true);
+    try {
+      await restoreDefaultWorkspace();
+    } catch (err) {
+      setAppError(err instanceof Error ? err.message : 'Unable to restore default accounts.');
+    } finally {
+      setRestoringWorkspace(false);
+    }
+  }
+
   const ownerUid = firebaseUser.uid;
-  const userEmail = firebaseUser.email ?? access.userEmail;
+  const userEmail = isGuest ? 'Guest (View-Only)' : (firebaseUser.email ?? access.userEmail);
+  const isBootstrapAdminUser =
+    !isGuest &&
+    isWorkspaceAdmin &&
+    (firebaseUser.email ?? access.userEmail).trim().toLowerCase() === BOOTSTRAP_ADMIN_EMAIL;
   const activeNav = NAV_ITEMS.find((item) => item.id === activeTab) ?? NAV_ITEMS[0];
 
   return (
@@ -254,15 +299,21 @@ export default function App() {
             <select
               id="sidebar-account-switch"
               value={currentUser.id}
-              disabled={!isWorkspaceAdmin}
+              disabled={!isWorkspaceAdmin || accounts.length === 0}
               onChange={(e) => setActiveAccountId(e.target.value)}
               className="w-full h-9 px-2.5 rounded-xl bg-[#FFFDF9] border border-[#E4D5C3] disabled:opacity-75 text-xs font-semibold text-[#2C1A15] focus:outline-none focus:ring-2 focus:ring-[#C45D28]"
             >
-              {accounts.map((acc) => (
-                <option key={acc.id} value={acc.id}>
-                  {acc.name} ({acc.role === 'admin' ? 'Admin' : 'Member'})
+              {isGuest || accounts.length === 0 ? (
+                <option value={currentUser.id}>
+                  {isGuest ? 'Guest (View-Only)' : 'No Accounts Yet'}
                 </option>
-              ))}
+              ) : (
+                accounts.map((acc) => (
+                  <option key={acc.id} value={acc.id}>
+                    {acc.name} ({acc.role === 'admin' ? 'Admin' : 'Member'})
+                  </option>
+                ))
+              )}
             </select>
             <span className="text-[11px] text-[#F5ECE0]/75 block truncate">
               {userEmail}
@@ -324,15 +375,21 @@ export default function App() {
               <select
                 aria-label="Switch active account"
                 value={currentUser.id}
-                disabled={!isWorkspaceAdmin}
+                disabled={!isWorkspaceAdmin || accounts.length === 0}
                 onChange={(e) => setActiveAccountId(e.target.value)}
                 className="lg:hidden h-9 px-2 rounded-xl border border-[#E4D5C3] bg-[#FFFDF9] disabled:opacity-70 text-xs font-semibold text-[#2C1A15]"
               >
-                {accounts.map((acc) => (
-                  <option key={acc.id} value={acc.id}>
-                    {acc.name} ({acc.role === 'admin' ? 'Admin' : 'View'})
+                {isGuest || accounts.length === 0 ? (
+                  <option value={currentUser.id}>
+                    {isGuest ? 'Guest (View)' : 'Empty DB'}
                   </option>
-                ))}
+                ) : (
+                  accounts.map((acc) => (
+                    <option key={acc.id} value={acc.id}>
+                      {acc.name} ({acc.role === 'admin' ? 'Admin' : 'View'})
+                    </option>
+                  ))
+                )}
               </select>
 
               {currentUser.role === 'admin' ? (
@@ -357,8 +414,9 @@ export default function App() {
 
                   <button
                     type="button"
+                    disabled={accounts.length === 0}
                     onClick={openQuickEntryDrawer}
-                    className="hidden lg:inline-flex h-9 px-4 rounded-xl bg-[#C45D28] hover:bg-[#A84B1D] text-xs font-semibold text-[#FFFDF9] whitespace-nowrap items-center gap-1.5 cursor-pointer shadow-xs"
+                    className="hidden lg:inline-flex h-9 px-4 rounded-xl bg-[#C45D28] hover:bg-[#A84B1D] disabled:opacity-50 text-xs font-semibold text-[#FFFDF9] whitespace-nowrap items-center gap-1.5 cursor-pointer shadow-xs"
                   >
                     <Plus className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>+ Log Expense / Entry</span>
@@ -366,7 +424,7 @@ export default function App() {
                 </>
               ) : (
                 <span className="text-xs font-medium text-[#6E5649] whitespace-nowrap px-2">
-                  View-Only Access
+                  {isGuest ? 'Guest · View-Only' : 'View-Only Access'}
                 </span>
               )}
 
@@ -459,6 +517,42 @@ export default function App() {
             </div>
           ) : (
             <>
+              {!workspaceExists && (
+                <div className="bg-[#FFFDF9] border border-[#E4D5C3] rounded-2xl shadow-atlas p-5 flex flex-wrap items-center justify-between gap-4">
+                  <div className="space-y-0.5">
+                    <h2 className="font-serif text-base font-semibold text-[#8E352E]">
+                      Database Is Currently Empty
+                    </h2>
+                    <p className="text-xs text-[#6E5649]">
+                      All workspace records have been cleared from Cloud Firestore.
+                    </p>
+                  </div>
+                  {isWorkspaceAdmin && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setAddAccountModalOpen(true)}
+                        className="h-9 px-3.5 rounded-xl border border-[#E4D5C3] bg-[#FFFDF9] hover:bg-[#F5ECE0] text-xs font-semibold text-[#2C1A15] inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <UserPlus className="w-3.5 h-3.5 text-[#8E352E]" aria-hidden="true" />
+                        <span>Add First Account</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={restoringWorkspace}
+                        onClick={() => void handleRestoreWorkspaceClick()}
+                        className="h-9 px-3.5 rounded-xl bg-[#C45D28] hover:bg-[#A84B1D] disabled:opacity-60 text-xs font-semibold text-[#FFFDF9] inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>
+                          {restoringWorkspace ? 'Restoring...' : 'Restore Default 4 Accounts'}
+                        </span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
               {activeTab === 'executive' && (
                 <ExecutiveSummaryView
                   cashSummary={cashSummary}
@@ -601,7 +695,7 @@ export default function App() {
       </div>
 
       {/* Mobile Bottom-Right Floating Action Button (FAB) */}
-      {currentUser.role === 'admin' && (
+      {currentUser.role === 'admin' && accounts.length > 0 && (
         <button
           type="button"
           onClick={openQuickEntryDrawer}
@@ -612,7 +706,7 @@ export default function App() {
         </button>
       )}
 
-      {entryModalState.open && currentUser.role === 'admin' && (
+      {entryModalState.open && currentUser.role === 'admin' && accounts.length > 0 && (
         <EntryModal
           accounts={accounts}
           currentUser={currentUser}
@@ -637,10 +731,14 @@ export default function App() {
           currentUser={currentUser}
           ownerUid={ownerUid}
           userEmail={userEmail}
+          isBootstrapAdmin={isBootstrapAdminUser}
+          workspaceExists={workspaceExists}
           openingBalance={openingBalance}
           transactions={transactions}
           bills={bills}
           salaries={salaries}
+          onWipeAllDatabaseData={wipeAllDatabaseData}
+          onRestoreDefaultWorkspace={restoreDefaultWorkspace}
           onClose={() => setSettingsModalOpen(false)}
         />
       )}

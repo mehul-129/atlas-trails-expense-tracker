@@ -60,12 +60,37 @@ export interface WorkspaceInviteRecord {
   linkedAccountId: string;
 }
 
+export const WIPE_MARKER_KEY = 'atlas_trails_db_wiped';
+
+export function isDbWipedLocally(): boolean {
+  try {
+    return typeof localStorage !== 'undefined' && localStorage.getItem(WIPE_MARKER_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function setDbWipedLocally(wiped: boolean): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    if (wiped) {
+      localStorage.setItem(WIPE_MARKER_KEY, '1');
+    } else {
+      localStorage.removeItem(WIPE_MARKER_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export interface WorkspaceAccessResult {
   authorized: boolean;
   workspaceRole: AccountRole;
   linkedAccountId: string;
   userEmail: string;
   activeAccountId: string;
+  isGuest?: boolean;
+  workspaceEmpty?: boolean;
   reason?: string;
 }
 
@@ -204,6 +229,17 @@ function buildAuditDoc(params: {
 }
 
 export async function ensureWorkspaceAccess(user: User): Promise<WorkspaceAccessResult> {
+  if (user.isAnonymous) {
+    return {
+      authorized: true,
+      workspaceRole: 'member',
+      linkedAccountId: 'guest',
+      userEmail: 'Guest (View-Only)',
+      activeAccountId: 'guest',
+      isGuest: true,
+    };
+  }
+
   const email = (user.email ?? '').trim().toLowerCase();
   const displayName = clampStr(user.displayName || email.split('@')[0] || 'User', 100, 'User');
   const isBootstrapOwner = user.emailVerified && email === BOOTSTRAP_ADMIN_EMAIL;
@@ -216,6 +252,42 @@ export async function ensureWorkspaceAccess(user: User): Promise<WorkspaceAccess
       userEmail: email,
       activeAccountId: 'nitin',
       reason: 'Your Google account email must be verified before accessing Atlas Trails.',
+    };
+  }
+
+  // If the admin explicitly wiped the database, keep Firestore empty until they add data again
+  const wsPath = `workspaces/${WORKSPACE_ID}`;
+  let wsExists = false;
+  try {
+    const wsSnap = await getDoc(doc(db, 'workspaces', WORKSPACE_ID));
+    wsExists = wsSnap.exists();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, wsPath);
+  }
+
+  if (wsExists && isDbWipedLocally()) {
+    setDbWipedLocally(false);
+  }
+
+  if (!wsExists && isBootstrapOwner && isDbWipedLocally()) {
+    return {
+      authorized: true,
+      workspaceRole: 'admin',
+      linkedAccountId: 'nitin',
+      userEmail: email,
+      activeAccountId: 'nitin',
+      workspaceEmpty: true,
+    };
+  }
+
+  if (!wsExists && !isBootstrapOwner) {
+    return {
+      authorized: false,
+      workspaceRole: 'member',
+      linkedAccountId: 'rahul',
+      userEmail: email,
+      activeAccountId: 'rahul',
+      reason: `No Atlas Trails workspace data exists yet. Ask Admin (${BOOTSTRAP_ADMIN_EMAIL}) to initialize or invite your account.`,
     };
   }
 
@@ -261,96 +333,16 @@ export async function ensureWorkspaceAccess(user: User): Promise<WorkspaceAccess
     }
   }
 
-  // 3. Check or bootstrap /workspaces/atlas-trails (for bootstrap owner)
-  if (isBootstrapOwner) {
-    const wsPath = `workspaces/${WORKSPACE_ID}`;
-    let wsExists = false;
-    try {
-      const wsSnap = await getDoc(doc(db, 'workspaces', WORKSPACE_ID));
-      wsExists = wsSnap.exists();
-    } catch (err) {
-      handleFirestoreError(err, OperationType.GET, wsPath);
-    }
-
-    if (!wsExists) {
-      // One-time atomic workspace bootstrap (13 documents total)
-      try {
-        const batch = writeBatch(db);
-      batch.set(doc(db, 'workspaces', WORKSPACE_ID), {
-        id: WORKSPACE_ID,
-        name: 'Atlas Trails',
-        ownerUid: user.uid,
-        openingBalance: INITIAL_COMPANY_OPENING_BALANCE,
-        lockedMonths: [],
-        seeded: true,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-      batch.set(doc(db, 'workspaces', WORKSPACE_ID, 'members', user.uid), {
-        uid: user.uid,
-        workspaceId: WORKSPACE_ID,
-        email: clampStr(email, 150),
-        displayName,
-        role: 'admin',
-        linkedAccountId: 'nitin',
-        ownerUid: user.uid,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-
-      for (const acc of FIXED_ACCOUNT_HOLDERS) {
-        batch.set(doc(db, 'workspaces', WORKSPACE_ID, 'accounts', acc.id), {
-          id: acc.id,
-          workspaceId: WORKSPACE_ID,
-          name: acc.name,
-          username: acc.username,
-          role: acc.role,
-          designation: acc.designation,
-          ownerUid: user.uid,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        batch.set(doc(db, 'workspaces', WORKSPACE_ID, 'accountContacts', acc.id), {
-          accountId: acc.id,
-          workspaceId: WORKSPACE_ID,
-          email: acc.email,
-          ownerUid: user.uid,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      }
-
-      for (const sal of INITIAL_SEED_SALARIES) {
-        batch.set(doc(db, 'workspaces', WORKSPACE_ID, 'salaries', sal.id), {
-          id: sal.id,
-          workspaceId: WORKSPACE_ID,
-          employeeName: sal.employeeName,
-          roleTitle: sal.roleTitle,
-          linkedAccountId: sal.linkedAccountId,
-          initialSalary: sal.initialSalary,
-          currentSalary: sal.currentSalary,
-          isLocked: true,
-          revisions: [],
-          ownerUid: user.uid,
-          createdAtIso: sal.createdAt,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      }
-
-      await batch.commit();
-    } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, wsPath);
-    }
-
-      return {
-        authorized: true,
-        workspaceRole: 'admin',
-        linkedAccountId: 'nitin',
-        userEmail: email,
-        activeAccountId,
-      };
-    }
+  // 3. Bootstrap /workspaces/atlas-trails (for bootstrap owner when not wiped)
+  if (isBootstrapOwner && !wsExists) {
+    await seedWorkspaceBatch(user, email, displayName);
+    return {
+      authorized: true,
+      workspaceRole: 'admin',
+      linkedAccountId: 'nitin',
+      userEmail: email,
+      activeAccountId,
+    };
   }
 
   // 4. Workspace exists: check member doc or admin/invite eligibility
@@ -446,14 +438,182 @@ export async function ensureWorkspaceAccess(user: User): Promise<WorkspaceAccess
 }
 
 export async function saveActiveAccountPreference(uid: string, accountId: string): Promise<void> {
+  if (isDbWipedLocally()) return;
   const path = `users/${uid}`;
   try {
+    const snap = await getDoc(doc(db, 'users', uid));
+    if (!snap.exists()) return;
     await updateDoc(doc(db, 'users', uid), {
       activeAccountId: sanitizeId(accountId, 'nitin'),
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+async function seedWorkspaceBatch(user: User, email: string, displayName: string): Promise<void> {
+  const wsPath = `workspaces/${WORKSPACE_ID}`;
+  try {
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'workspaces', WORKSPACE_ID), {
+      id: WORKSPACE_ID,
+      name: 'Atlas Trails',
+      ownerUid: user.uid,
+      openingBalance: INITIAL_COMPANY_OPENING_BALANCE,
+      lockedMonths: [],
+      seeded: true,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'workspaces', WORKSPACE_ID, 'members', user.uid), {
+      uid: user.uid,
+      workspaceId: WORKSPACE_ID,
+      email: clampStr(email, 150),
+      displayName,
+      role: 'admin',
+      linkedAccountId: 'nitin',
+      ownerUid: user.uid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    for (const acc of FIXED_ACCOUNT_HOLDERS) {
+      batch.set(doc(db, 'workspaces', WORKSPACE_ID, 'accounts', acc.id), {
+        id: acc.id,
+        workspaceId: WORKSPACE_ID,
+        name: acc.name,
+        username: acc.username,
+        role: acc.role,
+        designation: acc.designation,
+        ownerUid: user.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      batch.set(doc(db, 'workspaces', WORKSPACE_ID, 'accountContacts', acc.id), {
+        accountId: acc.id,
+        workspaceId: WORKSPACE_ID,
+        email: acc.email,
+        ownerUid: user.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    for (const sal of INITIAL_SEED_SALARIES) {
+      batch.set(doc(db, 'workspaces', WORKSPACE_ID, 'salaries', sal.id), {
+        id: sal.id,
+        workspaceId: WORKSPACE_ID,
+        employeeName: sal.employeeName,
+        roleTitle: sal.roleTitle,
+        linkedAccountId: sal.linkedAccountId,
+        initialSalary: sal.initialSalary,
+        currentSalary: sal.currentSalary,
+        isLocked: true,
+        revisions: [],
+        ownerUid: user.uid,
+        createdAtIso: sal.createdAt,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, wsPath);
+  }
+}
+
+export async function initializeDefaultWorkspaceInDb(user: User): Promise<void> {
+  if (user.isAnonymous) {
+    throw new Error('Guest users cannot initialize the workspace.');
+  }
+  const email = (user.email ?? '').trim().toLowerCase();
+  const displayName = clampStr(user.displayName || email.split('@')[0] || 'Admin', 100, 'Admin');
+  setDbWipedLocally(false);
+
+  const userSnap = await getDoc(doc(db, 'users', user.uid));
+  if (!userSnap.exists()) {
+    await setDoc(doc(db, 'users', user.uid), {
+      uid: user.uid,
+      email: clampStr(email, 150),
+      displayName,
+      activeAccountId: 'nitin',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+  const adminSnap = await getDoc(doc(db, 'admins', user.uid));
+  if (!adminSnap.exists()) {
+    await setDoc(doc(db, 'admins', user.uid), {
+      uid: user.uid,
+      email: clampStr(email, 150),
+      role: 'admin',
+      createdAt: serverTimestamp(),
+    });
+  }
+  const wsSnap = await getDoc(doc(db, 'workspaces', WORKSPACE_ID));
+  if (!wsSnap.exists()) {
+    await seedWorkspaceBatch(user, email, displayName);
+  }
+}
+
+async function deleteCollectionByQuery(qRef: ReturnType<typeof query>): Promise<number> {
+  let totalDeleted = 0;
+  while (true) {
+    const snap = await getDocs(qRef);
+    if (snap.empty) break;
+    const batch = writeBatch(db);
+    for (const d of snap.docs) {
+      batch.delete(d.ref);
+      totalDeleted += 1;
+    }
+    await batch.commit();
+  }
+  return totalDeleted;
+}
+
+export async function wipeAllDatabaseInfoInDb(): Promise<number> {
+  let deleted = 0;
+  const wsRef = doc(db, 'workspaces', WORKSPACE_ID);
+  try {
+    const wsSnap = await getDoc(wsRef);
+    if (wsSnap.exists()) {
+      const subcollections = [
+        'transactions',
+        'bills',
+        'salaries',
+        'auditLogs',
+        'accountContacts',
+        'accounts',
+        'invites',
+        'members',
+      ] as const;
+
+      for (const sub of subcollections) {
+        const q = query(
+          collection(db, 'workspaces', WORKSPACE_ID, sub),
+          where('workspaceId', '==', WORKSPACE_ID),
+          limit(300),
+        );
+        deleted += await deleteCollectionByQuery(q);
+      }
+
+      await deleteDoc(wsRef);
+      deleted += 1;
+    }
+
+    deleted += await deleteCollectionByQuery(
+      query(collection(db, 'users'), where('uid', '>=', ''), limit(300)),
+    );
+    deleted += await deleteCollectionByQuery(
+      query(collection(db, 'admins'), where('role', '==', 'admin'), limit(300)),
+    );
+
+    setDbWipedLocally(true);
+    return deleted;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `workspaces/${WORKSPACE_ID}`);
   }
 }
 
@@ -512,7 +672,54 @@ export async function createCompanyAccountInDb(params: {
     revisions: [],
   };
 
+  setDbWipedLocally(false);
+  const wsSnap = await getDoc(doc(db, 'workspaces', WORKSPACE_ID));
   const batch = writeBatch(db);
+
+  if (!wsSnap.exists()) {
+    const adminSnap = await getDoc(doc(db, 'admins', params.ownerUid));
+    if (!adminSnap.exists()) {
+      batch.set(doc(db, 'admins', params.ownerUid), {
+        uid: params.ownerUid,
+        email: clampStr(BOOTSTRAP_ADMIN_EMAIL, 150),
+        role: 'admin',
+        createdAt: serverTimestamp(),
+      });
+    }
+    const userSnap = await getDoc(doc(db, 'users', params.ownerUid));
+    if (!userSnap.exists()) {
+      batch.set(doc(db, 'users', params.ownerUid), {
+        uid: params.ownerUid,
+        email: clampStr(BOOTSTRAP_ADMIN_EMAIL, 150),
+        displayName: clampStr(params.actor.name || 'Admin', 100),
+        activeAccountId: id,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    batch.set(doc(db, 'workspaces', WORKSPACE_ID), {
+      id: WORKSPACE_ID,
+      name: 'Atlas Trails',
+      ownerUid: params.ownerUid,
+      openingBalance: 0,
+      lockedMonths: [],
+      seeded: false,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'workspaces', WORKSPACE_ID, 'members', params.ownerUid), {
+      uid: params.ownerUid,
+      workspaceId: WORKSPACE_ID,
+      email: clampStr(BOOTSTRAP_ADMIN_EMAIL, 150),
+      displayName: clampStr(params.actor.name || 'Admin', 100),
+      role: 'admin',
+      linkedAccountId: id,
+      ownerUid: params.ownerUid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
   batch.set(doc(db, 'workspaces', WORKSPACE_ID, 'accounts', id), {
     id,
     workspaceId: WORKSPACE_ID,

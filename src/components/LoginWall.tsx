@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Lock, LogOut, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { Eye, Lock, LogOut, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { FIXED_ACCOUNT_HOLDERS } from '../lib/seedData.ts';
 import { AtlasLogo } from './AtlasLogo.tsx';
 
@@ -9,6 +9,7 @@ interface LoginWallProps {
   authError?: string | null;
   loading?: boolean;
   onGoogleSignIn: () => Promise<void>;
+  onGuestSignIn: () => Promise<void>;
   onSignOut: () => Promise<void>;
 }
 
@@ -18,23 +19,34 @@ export function LoginWall({
   authError,
   loading,
   onGoogleSignIn,
+  onGuestSignIn,
   onSignOut,
 }: LoginWallProps) {
-  const [signingIn, setSigningIn] = useState(false);
+  const [signingInMode, setSigningInMode] = useState<'google' | 'guest' | null>(null);
   const [previewMemberId, setPreviewMemberId] = useState<string>(FIXED_ACCOUNT_HOLDERS[0].id);
 
-  async function handleSignInClick() {
-    setSigningIn(true);
+  async function handleGoogleClick() {
+    setSigningInMode('google');
     try {
       await onGoogleSignIn();
     } finally {
-      setSigningIn(false);
+      setSigningInMode(null);
+    }
+  }
+
+  async function handleGuestClick() {
+    setSigningInMode('guest');
+    try {
+      await onGuestSignIn();
+    } finally {
+      setSigningInMode(null);
     }
   }
 
   const isRestrictedUser = Boolean(signedInEmail && accessReason);
   const previewMember =
     FIXED_ACCOUNT_HOLDERS.find((m) => m.id === previewMemberId) ?? FIXED_ACCOUNT_HOLDERS[0];
+  const busy = Boolean(signingInMode || loading);
 
   return (
     <div className="min-h-screen bg-[#F5ECE0] text-[#2C1A15] flex flex-col items-center justify-center p-4 sm:p-8">
@@ -74,16 +86,25 @@ export function LoginWall({
               <div className="flex flex-col gap-2.5">
                 <button
                   type="button"
-                  onClick={() => void handleSignInClick()}
-                  disabled={signingIn || loading}
+                  onClick={() => void handleGoogleClick()}
+                  disabled={busy}
                   className="w-full h-11 px-4 rounded-xl bg-[#C45D28] hover:bg-[#A84B1D] disabled:opacity-60 text-[#FFFDF9] text-sm font-semibold transition-colors cursor-pointer"
                 >
                   Switch Google Account
                 </button>
                 <button
                   type="button"
+                  onClick={() => void handleGuestClick()}
+                  disabled={busy}
+                  className="w-full h-11 px-4 rounded-xl border border-[#E4D5C3] bg-[#FFFDF9] hover:bg-[#F5ECE0] disabled:opacity-60 text-[#8E352E] text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                >
+                  <Eye className="w-4 h-4" aria-hidden="true" />
+                  <span>{signingInMode === 'guest' ? 'Entering Guest View...' : 'Continue as Guest (View-Only)'}</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => void onSignOut()}
-                  className="w-full h-10 px-4 rounded-xl border border-[#E4D5C3] bg-[#FFFDF9] hover:bg-[#F5ECE0] text-[#2C1A15] text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  className="w-full h-10 px-4 rounded-xl border border-[#E4D5C3] bg-[#F5ECE0]/50 hover:bg-[#F5ECE0] text-[#2C1A15] text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>Sign Out</span>
@@ -155,24 +176,44 @@ export function LoginWall({
                 </div>
               )}
 
-              <button
-                type="button"
-                onClick={() => void handleSignInClick()}
-                disabled={signingIn || loading}
-                className="w-full h-12 px-4 rounded-xl bg-[#C45D28] hover:bg-[#A84B1D] disabled:opacity-60 text-[#FFFDF9] text-sm font-semibold transition-colors flex items-center justify-center gap-2.5 cursor-pointer shadow-xs"
-              >
-                <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                  <path
-                    fill="currentColor"
-                    d="M21.35 11.1h-9.17v2.73h6.51c-.33 3.81-3.5 5.44-6.5 5.44C8.36 19.27 5 16.25 5 12c0-4.1 3.2-7.27 7.2-7.27c3.09 0 4.9 1.97 4.9 1.97L19 4.72S16.56 2 12.1 2C6.42 2 2.03 6.8 2.03 12c0 5.05 4.13 10 10.22 10c5.35 0 9.25-3.67 9.25-9.09c0-1.15-.15-1.81-.15-1.81Z"
-                  />
-                </svg>
-                <span>{signingIn || loading ? 'Verifying Workspace...' : 'Continue with Google'}</span>
-              </button>
+              <div className="space-y-2.5">
+                <button
+                  type="button"
+                  onClick={() => void handleGoogleClick()}
+                  disabled={busy}
+                  className="w-full h-12 px-4 rounded-xl bg-[#C45D28] hover:bg-[#A84B1D] disabled:opacity-60 text-[#FFFDF9] text-sm font-semibold transition-colors flex items-center justify-center gap-2.5 cursor-pointer shadow-xs"
+                >
+                  <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                    <path
+                      fill="currentColor"
+                      d="M21.35 11.1h-9.17v2.73h6.51c-.33 3.81-3.5 5.44-6.5 5.44C8.36 19.27 5 16.25 5 12c0-4.1 3.2-7.27 7.2-7.27c3.09 0 4.9 1.97 4.9 1.97L19 4.72S16.56 2 12.1 2C6.42 2 2.03 6.8 2.03 12c0 5.05 4.13 10 10.22 10c5.35 0 9.25-3.67 9.25-9.09c0-1.15-.15-1.81-.15-1.81Z"
+                    />
+                  </svg>
+                  <span>
+                    {signingInMode === 'google' || loading
+                      ? 'Verifying Workspace...'
+                      : 'Continue with Google'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void handleGuestClick()}
+                  disabled={busy}
+                  className="w-full h-11 px-4 rounded-xl border border-[#E4D5C3] bg-[#FFFDF9] hover:bg-[#F5ECE0] disabled:opacity-60 text-[#8E352E] text-sm font-semibold transition-colors flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Eye className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>
+                    {signingInMode === 'guest'
+                      ? 'Opening Guest Preview...'
+                      : 'Continue as Guest (View-Only)'}
+                  </span>
+                </button>
+              </div>
 
               <div className="pt-3 border-t border-[#E4D5C3]/70 flex items-center justify-center gap-2 text-[11px] text-[#6E5649]">
                 <ShieldCheck className="w-3.5 h-3.5 text-[#2E6F40] shrink-0" aria-hidden="true" />
-                <span>Authorized team members only · Public sign-ups disabled</span>
+                <span>Admin edits require Google verification · Guests have read-only access</span>
               </div>
             </div>
           )}

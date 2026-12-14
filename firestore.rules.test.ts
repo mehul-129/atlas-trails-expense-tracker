@@ -96,4 +96,18 @@ test('Dirty Dozen invariants are enforced in Firestore security rules', () => {
     !/allow\s+list:\s*if\s*isSignedIn\(\)\s*;/.test(rules),
     'Blanket allow list: if isSignedIn() is forbidden',
   );
+
+  // 8. Guest read-only non-PII guard & bootstrap admin wipe support
+  assert.ok(
+    rules.includes("request.auth.token.firebase.sign_in_provider == 'anonymous'"),
+    'Must explicitly identify anonymous guest sign-in provider',
+  );
+  assert.ok(
+    rules.includes('function isWorkspaceViewer(workspaceId)'),
+    'Must route non-PII reads through isWorkspaceViewer',
+  );
+  assert.ok(
+    rules.includes('allow delete: if isValidId(workspaceId) && isBootstrapAdmin();'),
+    'Bootstrap admin must be authorized to wipe workspace document',
+  );
 });

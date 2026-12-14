@@ -287,7 +287,7 @@ export function ExecutiveSummaryView({
             ) : (
               <button
                 type="button"
-                onClick={() => onNavigateLedgers(currentUser.id)}
+                onClick={() => onNavigateLedgers(currentUser.id === 'guest' ? undefined : currentUser.id)}
                 className="w-full h-9 px-3 rounded-xl border border-[#E4D5C3] bg-[#F5ECE0]/60 hover:bg-[#F5ECE0] text-xs font-semibold text-[#2C1A15] cursor-pointer"
               >
                 View My Statement

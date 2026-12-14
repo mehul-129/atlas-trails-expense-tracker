@@ -1,5 +1,11 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import {
+  onAuthStateChanged,
+  signInAnonymously,
+  signInWithPopup,
+  signOut,
+  type User,
+} from 'firebase/auth';
 import { collection, doc, limit, onSnapshot, query, where } from 'firebase/firestore';
 import {
   auth,
@@ -11,8 +17,10 @@ import {
 } from '../firebase.ts';
 import {
   ensureWorkspaceAccess,
+  initializeDefaultWorkspaceInDb,
   listAccountContactsFromDb,
   saveActiveAccountPreference,
+  wipeAllDatabaseInfoInDb,
   WORKSPACE_ID,
   type WorkspaceAccessResult,
 } from '../lib/firestoreStore.ts';
@@ -32,6 +40,7 @@ interface FirebaseContextValue {
   access: WorkspaceAccessResult | null;
   authError: string | null;
   dataLoading: boolean;
+  workspaceExists: boolean;
   accounts: AccountHolder[];
   openingBalance: number;
   lockedMonths: string[];
@@ -42,7 +51,10 @@ interface FirebaseContextValue {
   activeAccountId: string;
   setActiveAccountId: (accountId: string) => void;
   signInWithGoogle: () => Promise<void>;
+  signInAsGuest: () => Promise<void>;
   signOutUser: () => Promise<void>;
+  wipeAllDatabaseData: () => Promise<number>;
+  restoreDefaultWorkspace: () => Promise<void>;
 }
 
 const FirebaseContext = createContext<FirebaseContextValue | null>(null);
@@ -68,7 +80,8 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
   const [authError, setAuthError] = useState<string | null>(null);
 
   const [dataLoading, setDataLoading] = useState(true);
-  const [rawAccounts, setRawAccounts] = useState<AccountHolder[]>(FIXED_ACCOUNT_HOLDERS);
+  const [workspaceExists, setWorkspaceExists] = useState(false);
+  const [rawAccounts, setRawAccounts] = useState<AccountHolder[]>([]);
   const [contactEmails, setContactEmails] = useState<Record<string, string>>({});
   const [openingBalance, setOpeningBalance] = useState<number>(0);
   const [lockedMonths, setLockedMonths] = useState<string[]>([]);
@@ -92,7 +105,9 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
 
       setAccessLoading(true);
       try {
-        void testConnection();
+        if (!user.isAnonymous) {
+          void testConnection();
+        }
         const result = await ensureWorkspaceAccess(user);
         setAccess(result);
         setActiveAccountIdState(result.activeAccountId || result.linkedAccountId || 'nitin');
@@ -120,9 +135,9 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
   const authorized = Boolean(access?.authorized);
   const isWorkspaceAdmin = access?.workspaceRole === 'admin';
 
-  // Fetch isolated contact emails for workspace admins
+  // Fetch isolated contact emails for workspace admins when workspace exists
   useEffect(() => {
-    if (!authReady || !uid || !authorized || !isWorkspaceAdmin) {
+    if (!authReady || !uid || !authorized || !isWorkspaceAdmin || !workspaceExists) {
       setContactEmails({});
       return;
     }
@@ -137,12 +152,13 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [authReady, uid, authorized, isWorkspaceAdmin, rawAccounts.length]);
+  }, [authReady, uid, authorized, isWorkspaceAdmin, workspaceExists, rawAccounts.length]);
 
-  // Bounded real-time Firestore listeners
+  // Step 1: Listen to root workspace document first so empty/wiped DBs never query missing subcollections
   useEffect(() => {
     if (!authReady || !uid || !authorized) {
-      setRawAccounts(FIXED_ACCOUNT_HOLDERS);
+      setWorkspaceExists(false);
+      setRawAccounts([]);
       setOpeningBalance(0);
       setLockedMonths([]);
       setTransactions([]);
@@ -154,27 +170,49 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
     }
 
     setDataLoading(true);
-    let readyCount = 0;
-    const markReady = () => {
-      readyCount += 1;
-      if (readyCount >= 6) {
-        setDataLoading(false);
-      }
-    };
-
     const wsPath = `workspaces/${WORKSPACE_ID}`;
     const unsubWs = onSnapshot(
       doc(db, 'workspaces', WORKSPACE_ID),
       (snap) => {
         if (snap.exists()) {
           const d = snap.data() as { openingBalance?: number; lockedMonths?: string[] };
+          setWorkspaceExists(true);
           setOpeningBalance(typeof d.openingBalance === 'number' ? d.openingBalance : 0);
           setLockedMonths(Array.isArray(d.lockedMonths) ? d.lockedMonths : []);
+        } else {
+          setWorkspaceExists(false);
+          setOpeningBalance(0);
+          setLockedMonths([]);
+          setRawAccounts([]);
+          setTransactions([]);
+          setBills([]);
+          setSalaries([]);
+          setAuditLogs([]);
+          setDataLoading(false);
         }
-        markReady();
       },
       (err) => handleFirestoreError(err, OperationType.GET, wsPath),
     );
+
+    return () => {
+      unsubWs();
+    };
+  }, [authReady, uid, authorized]);
+
+  // Step 2: Bounded real-time subcollection listeners (only while workspace exists)
+  useEffect(() => {
+    if (!authReady || !uid || !authorized || !workspaceExists) {
+      return;
+    }
+
+    setDataLoading(true);
+    let readyCount = 0;
+    const markReady = () => {
+      readyCount += 1;
+      if (readyCount >= 5) {
+        setDataLoading(false);
+      }
+    };
 
     const accPath = `workspaces/${WORKSPACE_ID}/accounts`;
     const unsubAcc = onSnapshot(
@@ -201,9 +239,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
             designation: data.designation,
           };
         });
-        if (list.length > 0) {
-          setRawAccounts(sortAccounts(list));
-        }
+        setRawAccounts(sortAccounts(list));
         markReady();
       },
       (err) => handleFirestoreError(err, OperationType.LIST, accPath),
@@ -331,14 +367,13 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
     );
 
     return () => {
-      unsubWs();
       unsubAcc();
       unsubTx();
       unsubBills();
       unsubSal();
       unsubAudit();
     };
-  }, [authReady, uid, authorized]);
+  }, [authReady, uid, authorized, workspaceExists]);
 
   const accounts = React.useMemo(
     () =>
@@ -354,7 +389,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
       if (!access?.authorized) return;
       if (access.workspaceRole !== 'admin') return;
       setActiveAccountIdState(nextId);
-      if (firebaseUser) {
+      if (firebaseUser && !firebaseUser.isAnonymous) {
         void saveActiveAccountPreference(firebaseUser.uid, nextId);
       }
     },
@@ -375,10 +410,47 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const signInAsGuest = useCallback(async () => {
+    setAuthError(null);
+    try {
+      await signInAnonymously(auth);
+    } catch (err) {
+      const code = (err as { code?: string })?.code ?? '';
+      if (code === 'auth/operation-not-allowed' || code === 'auth/admin-restricted-operation') {
+        setAuthError(
+          'Guest sign-in requires enabling Anonymous authentication in Firebase Console (Authentication → Sign-in method → Anonymous).',
+        );
+      } else {
+        setAuthError(err instanceof Error ? err.message : 'Guest sign-in failed. Please try again.');
+      }
+    }
+  }, []);
+
   const signOutUser = useCallback(async () => {
     setAuthError(null);
     await signOut(auth);
   }, []);
+
+  const wipeAllDatabaseData = useCallback(async () => {
+    const deletedCount = await wipeAllDatabaseInfoInDb();
+    setWorkspaceExists(false);
+    setRawAccounts([]);
+    setContactEmails({});
+    setOpeningBalance(0);
+    setLockedMonths([]);
+    setTransactions([]);
+    setBills([]);
+    setSalaries([]);
+    setAuditLogs([]);
+    return deletedCount;
+  }, []);
+
+  const restoreDefaultWorkspace = useCallback(async () => {
+    if (!firebaseUser) return;
+    await initializeDefaultWorkspaceInDb(firebaseUser);
+    const nextAccess = await ensureWorkspaceAccess(firebaseUser);
+    setAccess(nextAccess);
+  }, [firebaseUser]);
 
   return (
     <FirebaseContext.Provider
@@ -389,6 +461,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
         access,
         authError,
         dataLoading,
+        workspaceExists,
         accounts,
         openingBalance,
         lockedMonths,
@@ -402,7 +475,10 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
             : access?.linkedAccountId ?? activeAccountIdState,
         setActiveAccountId,
         signInWithGoogle,
+        signInAsGuest,
         signOutUser,
+        wipeAllDatabaseData,
+        restoreDefaultWorkspace,
       }}
     >
       {children}
